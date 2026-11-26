@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from openagent.core.session import Session
-from openagent.core.tool import ToolContext
+from openagent.core.tool import ToolContext, tool
 from openagent.core.types import Message, ToolResultBlock, ToolUseBlock
-from openagent.runtime.clearing import CLEARED_PREFIX, clear_old_tool_outputs
+from openagent.runtime.clearing import (
+    CLEARED_PREFIX,
+    CUT_PREFIX,
+    MAX_RESULT_CHARS,
+    clear_old_tool_outputs,
+    cut_long_output,
+)
 from openagent.runtime.runner import AgentRunner
 from openagent.tools.recall import recall_output
-from tests.support.streaming_provider import ScriptedStreamProvider, text_turn
+from tests.support.streaming_provider import ScriptedStreamProvider, text_turn, tool_turn
 
 
 def tool_run(steps: int = 20, output: str = "line of output\n" * 150, name: str = "bash") -> list[Message]:
@@ -147,3 +153,86 @@ async def test_when_clearing_is_not_enough_the_summary_sees_the_original_outputs
     assert seen, "the summary ran"
     assert not any(b.content.startswith(CLEARED_PREFIX) for b in results(seen[0]))
     assert [e.type for e in events].count("context_compaction_started") == 1
+
+
+def listing(n: int = 60_000) -> str:
+    return "\n".join(f"Actor/ActorLink/entry_{i:06d}.bxml" for i in range(n))
+
+
+def test_a_long_result_keeps_its_start_and_end_and_says_how_to_read_the_rest(tmp_path):
+    text = listing()
+    block = ToolResultBlock(tool_use_id="call_7", tool_name="bash", content=text)
+
+    assert cut_long_output(block, tmp_path)
+
+    assert len(block.content) < MAX_RESULT_CHARS + 300
+    assert block.content.startswith("Actor/ActorLink/entry_000000.bxml\n")
+    assert block.content.endswith("entry_059999.bxml")
+    note = next(line for line in block.content.splitlines() if line.startswith(CUT_PREFIX))
+    first = len(block.content.split(CUT_PREFIX)[0].splitlines()) + 1
+    assert f'recall_output("call_7.full", start_line={first})' in note
+    # The missing lines come back from the saved whole.
+    context = ToolContext(outputs_dir=str(tmp_path))
+    part = recall_output("call_7.full", start_line=first, max_lines=1, tool_context=context)
+    assert part.startswith(f"Actor/ActorLink/entry_{first - 1:06d}.bxml")
+
+
+def test_a_result_under_the_limit_is_left_alone(tmp_path):
+    block = ToolResultBlock(tool_use_id="call_1", tool_name="bash", content="ok\n" * 100)
+    assert not cut_long_output(block, tmp_path)
+    assert block.content == "ok\n" * 100
+    assert not any(tmp_path.iterdir())
+
+
+def test_one_long_line_is_cut_by_characters_and_without_a_folder_says_to_rerun():
+    block = ToolResultBlock(tool_use_id="call_2", tool_name="bash", content="x" * 200_000)
+    assert cut_long_output(block, None)
+    assert len(block.content) < MAX_RESULT_CHARS + 300
+    assert "rerun the command narrower" in block.content
+
+
+async def test_the_runner_cuts_a_long_result_before_the_history_and_the_client_see_it(tmp_path):
+    @tool
+    def big() -> str:
+        """Print a long listing."""
+        return listing()
+
+    session = Session()
+    runner = AgentRunner(
+        ScriptedStreamProvider([tool_turn("big", {}, id="call_big"), text_turn("done")]),
+        session=session,
+        tools=[big],
+        tool_context=ToolContext(outputs_dir=str(tmp_path)),
+    )
+    events = [e async for e in runner.stream("list it")]
+
+    done = next(e for e in events if e.type == "tool_call_completed")
+    assert CUT_PREFIX in done.result and len(done.result) < MAX_RESULT_CHARS + 300
+    assert all(len(b.content) < MAX_RESULT_CHARS + 300 for b in results(session.messages))
+    assert (tmp_path / "call_big.full.txt").read_text() == listing()
+
+
+async def test_a_session_already_holding_a_result_larger_than_the_window_recovers(tmp_path):
+    # The latest step, which clearing never touches, holds 2 MB: before the cut,
+    # every request of this session failed and /compact could not shrink it.
+    session = Session()
+    session.add_message(Message(role="user", content="how is it going?"))
+    session.add_message(
+        Message(role="assistant", content=[ToolUseBlock(id="call_huge", name="bash", arguments={"command": "ls -R"})])
+    )
+    session.add_tool_results([ToolResultBlock(tool_use_id="call_huge", tool_name="bash", content=listing(60_000))])
+
+    class NoSummary(ScriptedStreamProvider):
+        async def chat(self, *args, **kwargs):
+            raise AssertionError("the cut was enough; no summary call")
+
+    provider = NoSummary([text_turn("carrying on")])
+    runner = AgentRunner(provider, session=session, context_window=262_144,
+                         tool_context=ToolContext(outputs_dir=str(tmp_path)))
+    events = [e async for e in runner.stream("go on")]
+
+    done = [e for e in events if e.type == "context_compaction_completed"]
+    assert done and done[0].reason.startswith("cut 1 long tool output")
+    sent = provider.calls[0]["messages"]
+    assert all(len(b.content) < MAX_RESULT_CHARS + 300 for b in results(sent))
+    assert events[-1].type == "run_completed"

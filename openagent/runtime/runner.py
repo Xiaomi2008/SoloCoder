@@ -77,7 +77,7 @@ from openagent.runtime.events import (
     ToolCallFailed,
     ToolCallStarted,
 )
-from openagent.runtime.clearing import clear_old_tool_outputs
+from openagent.runtime.clearing import clear_old_tool_outputs, cut_long_output, cut_long_outputs
 from openagent.runtime.loop import (
     CLEAR_TARGET_FRACTION,
     COMPACTION_KEEP_FRACTION,
@@ -677,6 +677,10 @@ class AgentRunner:
                     result = task.result()
                 else:
                     result = await self.tool_registry.execute(call, context=self.tool_context)
+                # Before the client and the history see it: the history keeps
+                # the latest steps whole, so an output larger than the window
+                # would make every later request fail.
+                cut_long_output(result, self.tool_context.outputs_dir)
                 if result.is_error:
                     yield ToolCallFailed(
                         run_id=run_id,
@@ -832,6 +836,12 @@ class AgentRunner:
         # Compaction is decided before its event is emitted: a
         # `context_compaction_started` with no matching completion would
         # leave the UI with a spinner that never clears.
+        if force or compaction_needed(self.session, settings):
+            cut = self._cut_long_outputs()
+            if cut is not None:
+                yield ContextCompactionStarted(run_id=run_id, reason=reason)
+                yield ContextCompactionCompleted(run_id=run_id, reason=cut)
+                outcome.append("compacted")
         cleared: str | None = None
         if clear_first and (force or compaction_needed(self.session, settings)):
             yield ContextCompactionStarted(run_id=run_id, reason=reason)
@@ -979,6 +989,22 @@ class AgentRunner:
                 scope=decision.scope,
                 reason=decision.reason,
             )
+
+    def _cut_long_outputs(self) -> str | None:
+        """Cut tool results longer than ``MAX_RESULT_CHARS`` anywhere in the
+        history, the latest steps included (a session from before results were
+        cut as they came); the reason to report, or None when none was."""
+        history = self.session.messages
+        before = sum(len(b.content) for m in history if isinstance(m.content, list)
+                     for b in m.content if isinstance(b, ToolResultBlock))
+        cut = cut_long_outputs(history, self.tool_context.outputs_dir)
+        if not cut:
+            return None
+        self.session.replace_history(history)
+        after = sum(len(b.content) for m in history if isinstance(m.content, list)
+                    for b in m.content if isinstance(b, ToolResultBlock))
+        noun = "output" if cut == 1 else "outputs"
+        return f"cut {cut} long tool {noun} (−{before - after:,} characters, kept for recall_output)"
 
     def _clear_old_outputs(self, settings: LoopSettings) -> str | None:
         """Clear old tool outputs if that alone brings the history down far
