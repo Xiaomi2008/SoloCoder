@@ -177,3 +177,6 @@ logs/
 
 # JavaScript dependencies (installed by npm, never committed)
 node_modules/
+
+# Local experiments and one-off scripts (not part of the project)
+scratch/
