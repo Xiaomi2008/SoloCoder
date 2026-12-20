@@ -122,7 +122,11 @@ class ModelCatalog:
         specs = (
             [self.registry.endpoint(provider)]
             if provider
-            else [*self.registry.local_endpoints(), *self._signed_in_subscriptions()]
+            else [
+                *self.registry.local_endpoints(),
+                *self._signed_in_subscriptions(),
+                *self._keyed_gemini(),
+            ]
         )
         self.discovery_errors = {}
 
@@ -136,6 +140,8 @@ class ModelCatalog:
             try:
                 if spec.auth_mode is AuthMode.OAUTH_SUBSCRIPTION:
                     headers = await self._subscription_headers(spec.provider)
+                elif spec.wire_api is WireAPI.GEMINI:
+                    headers = self._gemini_headers(spec.provider)
                 else:
                     headers = self._discovery_headers(spec.provider)
                 async with httpx.AsyncClient(timeout=wait) as client:
@@ -186,6 +192,30 @@ class ModelCatalog:
             if creds is not None and creds.tokens is not None:
                 out.append(spec)
         return out
+
+    def _keyed_gemini(self) -> list[Any]:
+        """Gemini endpoints with a key, stored or in the environment. Google's
+        model ids rotate (previews retire within months), so the picker reads
+        what the key may call rather than trusting the built-in rows."""
+        out = []
+        for spec in self.registry.endpoints.values():
+            if spec.wire_api is not WireAPI.GEMINI or not spec.discover_path:
+                continue
+            try:
+                self.registry.broker.resolve(self.registry.ref(spec.provider))
+            except Exception:
+                continue
+            out.append(spec)
+        return out
+
+    def _gemini_headers(self, provider: str) -> dict[str, str]:
+        """Gemini takes its key in its own header, not as a Bearer token."""
+        try:
+            creds = self.registry.broker.resolve(self.registry.ref(provider))
+        except Exception as exc:
+            logger.debug(f"Discovery credentials for {provider} unavailable: {exc}")
+            return {}
+        return {"x-goog-api-key": creds.api_key} if creds.api_key else {}
 
     async def _subscription_headers(self, provider: str) -> dict[str, str]:
         """Bearer plus the vendor headers, refreshing an expired token first."""
@@ -354,6 +384,27 @@ def _parse_listing(
             )
         return out
 
+    if wire_api is WireAPI.GEMINI:
+        from openagent.provider.gemini_rest import parse_models
+
+        for entry in parse_models(payload):
+            out.append(
+                DiscoveredModel(
+                    model=entry["model"],
+                    label=entry["model"],
+                    caps=Capabilities(
+                        tools=True,
+                        vision=True,
+                        reasoning=entry["reasoning"],
+                        streaming=True,
+                        context_window=entry["context_window"] or default_context,
+                        max_output_tokens=entry["max_output_tokens"]
+                        or (default_caps.max_output_tokens if default_caps else 8192),
+                    ),
+                )
+            )
+        return out
+
     if wire_api is WireAPI.OPENAI_RESPONSES and isinstance(payload, dict) and isinstance(payload.get("models"), list):
         # The ChatGPT subscription backend: Codex's own model list. "hide" rows
         # are internal (review models, reserves); the picker shows what Codex does.
@@ -466,10 +517,18 @@ _BUILTINS: tuple[tuple[str, str, Capabilities, CostHint], ...] = (
     # supported when using Codex with a ChatGPT account". Discovery
     # (`/models?client_version=...`) lists the ids it does serve; this row is
     # only the offline default.
+    # With a key, discovery (`GET /models`) adds what the key may call. These
+    # are Google's rolling aliases: dated ids retire (2.5 now 404s for a new
+    # key while the listing still names it), the aliases move to a current model.
     (
-        "gemini", "gemini-2.0-flash",
-        _caps(tools=True, vision=True, streaming=True, context_window=1000000, max_output_tokens=8192),
-        CostHint(CostKind.PER_TOKEN, 0.10, 0.40),
+        "gemini", "gemini-flash-latest",
+        _caps(tools=True, vision=True, reasoning=True, streaming=True, context_window=1048576, max_output_tokens=65536),
+        CostHint(CostKind.PER_TOKEN),
+    ),
+    (
+        "gemini", "gemini-pro-latest",
+        _caps(tools=True, vision=True, reasoning=True, streaming=True, context_window=1048576, max_output_tokens=65536),
+        CostHint(CostKind.PER_TOKEN),
     ),
     # Local defaults: capability claims unprobed, cost is hardware only.
     (

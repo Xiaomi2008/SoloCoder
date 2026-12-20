@@ -2253,17 +2253,29 @@ struct SettingMenu: View {
     /// `model.list`, and a model that appeared on the LAN box five minutes ago
     /// is not in it; without this the only way to see one is to restart the app.
     var refresh: (() -> Void)? = nil
+    /// Options filed under submenus, after the flat ones: the model menu's
+    /// providers. A submenu holding the chosen option is checked too, so the
+    /// top level still says where the current value lives.
+    var groups: [SettingMenuGroup] = []
 
     var body: some View {
         Menu {
             ForEach(options, id: \.self) { option in
-                Button {
-                    choose(option)
-                } label: {
-                    if option == chosen {
-                        Label(option, systemImage: "checkmark")
-                    } else {
-                        Text(option)
+                item(option, title: option)
+            }
+            if !groups.isEmpty {
+                Divider()
+                ForEach(groups) { group in
+                    Menu {
+                        ForEach(group.options, id: \.value) { option in
+                            item(option.value, title: option.title)
+                        }
+                    } label: {
+                        if group.options.contains(where: { $0.value == chosen }) {
+                            Label(group.title, systemImage: "checkmark")
+                        } else {
+                            Text(group.title)
+                        }
                     }
                 }
             }
@@ -2292,6 +2304,30 @@ struct SettingMenu: View {
         .fixedSize()
         .help(help)
     }
+
+    private func item(_ value: String, title: String) -> some View {
+        Button {
+            choose(value)
+        } label: {
+            if value == chosen {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
+}
+
+struct SettingMenuGroup: Identifiable {
+    struct Option {
+        /// What `choose` receives.
+        let value: String
+        let title: String
+    }
+
+    let id: String
+    let title: String
+    let options: [Option]
 }
 
 struct ModelMenu: View {
@@ -2303,13 +2339,23 @@ struct ModelMenu: View {
             systemImage: "cube.box",
             value: model.selectedModel.isEmpty ? "router's choice" : model.selectedModel,
             help: "The model for the next run. \(model.modelPolicy)",
-            options: ["(router's choice)"] + model.modelRows.map(\.key),
-            chosen: model.selectedModel.isEmpty ? "(router's choice)" : model.selectedModel
-        ) { choice in
-            model.chooseModel(choice == "(router's choice)" ? "" : choice)
-        } refresh: {
-            Task { await model.refreshModels() }
-        }
+            options: ["(router's choice)"],
+            chosen: model.selectedModel.isEmpty ? "(router's choice)" : model.selectedModel,
+            choose: { choice in
+                model.chooseModel(choice == "(router's choice)" ? "" : choice)
+            },
+            refresh: {
+                Task { await model.refreshModels() }
+            },
+            // The provider is the submenu, so a row needs only the model's name.
+            groups: ModelGroup.grouping(model.modelRows).map { group in
+                SettingMenuGroup(
+                    id: group.provider,
+                    title: group.title,
+                    options: group.rows.map { .init(value: $0.key, title: $0.model) }
+                )
+            }
+        )
     }
 }
 

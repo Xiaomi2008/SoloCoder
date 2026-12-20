@@ -130,8 +130,9 @@ def test_local_anthropic_server_gets_a_placeholder_key(registry):
 
 
 def test_optional_extras_report_their_install_hint(registry):
-    """ollama / google-genai are optional extras. A missing one must surface as one
-    actionable line naming the package, not a stack trace in the app's UI."""
+    """ollama is an optional extra. A missing one must surface as one
+    actionable line naming the package, not a stack trace in the app's UI.
+    Gemini needs none: its adapter is plain httpx."""
     import importlib.util
 
     from openagent.provider.registry import ProviderDependencyError
@@ -140,11 +141,6 @@ def test_optional_extras_report_their_install_hint(registry):
         pytest.skip("ollama SDK is installed")
     with pytest.raises(ProviderDependencyError, match=r"pip install openagent\[ollama\]"):
         registry.build(registry.ref("ollama"), Credentials(mode=AuthMode.LOCAL))
-
-    if importlib.util.find_spec("google.genai") is not None:
-        pytest.skip("google-genai is installed")
-    with pytest.raises(ProviderDependencyError, match=r"pip install openagent\[google\]"):
-        registry.build(registry.ref("gemini"), Credentials(mode=AuthMode.API_KEY, api_key="k"))
 
 
 def test_discovery_urls_never_double_the_v1(registry):

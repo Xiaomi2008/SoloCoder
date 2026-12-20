@@ -43,6 +43,8 @@ public final class AppModel: ObservableObject {
     /// The agent's browser, live. Observed by the panel alone — see its type.
     public let browserPanel = BrowserPanelModel()
     @Published public var modelPolicy = ""
+    /// Credential rows from `auth.status`: which providers have a key or a sign-in.
+    @Published public var authRows: [AuthProviderRow] = []
     @Published public var sessions: [SessionRow] = []
     /// The model the next run asks for, `""` meaning "the router's choice".
     /// Remembered between launches, and validated against the model table the
@@ -390,6 +392,7 @@ public final class AppModel: ObservableObject {
             consume(await client.events())
             await refreshModels()
             await refreshSessions()
+            await refreshAuth()
         } catch {
             status = "not connected"
             banner = Self.describe(error)
@@ -1253,6 +1256,41 @@ public final class AppModel: ObservableObject {
             return (result, nil)
         } catch {
             return (nil, Self.describe(error))
+        }
+    }
+
+    public func refreshAuth() async {
+        guard let client else { return }
+        do {
+            authRows = try await client.authStatus().providers
+        } catch {
+            self.log("auth.status failed: \(Self.describe(error))")
+        }
+    }
+
+    /// Store an API key, then read the model table back: for Gemini the
+    /// service lists what the key can call, and the picker should show it now.
+    public func saveApiKey(provider: String, key: String) async -> (result: ApiKeySaveResult?, error: String?) {
+        guard let client else { return (nil, SendBlock.notConnected.reason) }
+        do {
+            let result = try await client.setApiKey(provider: provider, apiKey: key)
+            await refreshAuth()
+            await refreshModels()
+            return (result, nil)
+        } catch {
+            return (nil, Self.describe(error))
+        }
+    }
+
+    public func removeApiKey(provider: String) async -> String? {
+        guard let client else { return SendBlock.notConnected.reason }
+        do {
+            try await client.logout(provider: provider)
+            await refreshAuth()
+            await refreshModels()
+            return nil
+        } catch {
+            return Self.describe(error)
         }
     }
 

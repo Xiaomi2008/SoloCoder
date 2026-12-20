@@ -181,7 +181,7 @@ Options:
 |----------|---------|
 | `OPENAI_API_KEY` | API key for OpenAI provider |
 | `ANTHROPIC_API_KEY` | API key for Anthropic provider |
-| `GOOGLE_API_KEY` | API key for Google provider |
+| `GEMINI_API_KEY` | API key for Google Gemini (from aistudio.google.com/apikey; the Mac app can also store it under Settings → API keys) |
 | `AGENT_PROJECT_ROOT` | Security confinement root (set automatically) |
 
 ### Create `.env` from Example

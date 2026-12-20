@@ -203,10 +203,37 @@ public struct ModelRow: Decodable, Sendable, Equatable {
     public let isLocal: Bool
     public let caps: ModelCapabilities
     public let cost: ModelCost
+    /// "Google Gemini API", "LM Studio": the provider's name. Absent from an
+    /// older sidecar, which leaves the provider id to stand in for it.
+    public let providerLabel: String?
 
     /// The key `run.start(model:)` and `model.select` take.
     public var key: String { "\(provider)/\(model)" }
     public var display: String { label.isEmpty ? model : label }
+    public var providerTitle: String { providerLabel.flatMap { $0.isEmpty ? nil : $0 } ?? provider }
+}
+
+/// One provider's models, as the model menu shows them: a submenu each.
+public struct ModelGroup: Sendable, Equatable, Identifiable {
+    public let provider: String
+    public let title: String
+    public let rows: [ModelRow]
+    public var id: String { provider }
+
+    /// Rows grouped by provider, in the order the providers first appear in
+    /// the list (the service lists local servers before the cloud).
+    public static func grouping(_ rows: [ModelRow]) -> [ModelGroup] {
+        var order: [String] = []
+        var byProvider: [String: [ModelRow]] = [:]
+        for row in rows {
+            if byProvider[row.provider] == nil { order.append(row.provider) }
+            byProvider[row.provider, default: []].append(row)
+        }
+        return order.map { provider in
+            let rows = byProvider[provider] ?? []
+            return ModelGroup(provider: provider, title: rows.first?.providerTitle ?? provider, rows: rows)
+        }
+    }
 }
 
 public struct ModelList: Decodable, Sendable, Equatable {
@@ -235,6 +262,15 @@ public struct EndpointInfo: Decodable, Sendable, Equatable {
 public struct EndpointAddResult: Decodable, Sendable, Equatable {
     public let endpoint: EndpointInfo
     public let models: [ModelRow]
+    public let discoveryError: String?
+}
+
+/// What `auth.set_key` answers. The key itself is never sent back.
+public struct ApiKeySaveResult: Decodable, Sendable, Equatable {
+    public let provider: String
+    public let saved: Bool
+    /// Models the key can call, for providers the service lists (Gemini, user servers).
+    public let models: Int
     public let discoveryError: String?
 }
 
@@ -712,6 +748,24 @@ public actor AgentServiceClient {
 
     public func authStatus() async throws -> AuthStatus {
         try decode(AuthStatus.self, from: try await call("auth.status", params: nil))
+    }
+
+    /// Store an API key in the Keychain through the service.
+    public func setApiKey(provider: String, apiKey: String) async throws -> ApiKeySaveResult {
+        try decode(
+            ApiKeySaveResult.self,
+            from: try await call(
+                "auth.set_key",
+                params: .object(["provider": .string(provider), "api_key": .string(apiKey)])
+            )
+        )
+    }
+
+    /// Remove a provider's stored credential. `false` when there was none.
+    @discardableResult
+    public func logout(provider: String) async throws -> Bool {
+        let result = try await call("auth.logout", params: .object(["provider": .string(provider)]))
+        return result.objectValue?["removed"]?.boolValue ?? false
     }
 
     /// Read the config. The server answers with the whole config object
