@@ -38,12 +38,93 @@ KEEP_TOOLS = frozenset(
 )
 CLEARED_PREFIX = "[output cleared to save context"
 _INPUT_CLEARED = "[cleared to save context"
+#: A tool result longer than this enters the history as its start and end, the
+#: whole saved for ``recall_output``. Clearing never touches the latest steps,
+#: so one listing of 2.1 million characters (three times the model's window)
+#: left a session that no compaction could bring back under the window.
+MAX_RESULT_CHARS = 40_000
+CUT_PREFIX = "[output cut to save context"
 _SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
 
 
 def output_file(outputs_dir: str | Path, ref: str) -> Path:
     """Where a cleared output with recall id ``ref`` is saved."""
     return Path(outputs_dir) / f"{_SAFE_ID.sub('_', ref)}.txt"
+
+
+def cut_long_output(
+    block: ToolResultBlock, outputs_dir: str | Path | None, limit: int = MAX_RESULT_CHARS
+) -> bool:
+    """Shorten a result above ``limit`` characters to its first and last lines,
+    with a line between saying what is missing and how to read it. Changes
+    ``block``; whether it was cut.
+
+    The whole text is saved under ``<id>.full``, not ``<id>``: clearing this
+    result later saves what the history then holds (the cut text) as ``<id>``.
+    """
+    text = block.content
+    if len(text) <= limit:
+        return False
+    ref = f"{block.tool_use_id}.full"
+    saved = False
+    if outputs_dir is not None:
+        try:
+            path = output_file(outputs_dir, ref)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            saved = True
+        except OSError:
+            pass
+    half = limit // 2
+    lines = text.splitlines()
+    head: list[str] = []
+    used = 0
+    for line in lines:
+        if used + len(line) + 1 > half:
+            break
+        head.append(line)
+        used += len(line) + 1
+    tail: list[str] = []
+    used = 0
+    for line in reversed(lines[len(head):]):
+        if used + len(line) + 1 > half:
+            break
+        tail.append(line)
+        used += len(line) + 1
+    tail.reverse()
+    if head and tail:
+        first, last = len(head) + 1, len(lines) - len(tail)
+        where = (
+            f'recall_output("{ref}", start_line={first}) reads them'
+            if saved
+            else "rerun the command narrower (head, grep, a count) to see them"
+        )
+        note = (
+            f"{CUT_PREFIX}: {len(text):,} characters in {len(lines):,} lines; "
+            f"lines {first:,}-{last:,} are not shown — {where}]"
+        )
+        block.content = "\n".join([*head, note, *tail])
+    else:
+        # A line longer than half the limit (minified or binary output): characters.
+        where = f'recall_output("{ref}") has it all' if saved else "rerun the command narrower to see it"
+        note = (
+            f"{CUT_PREFIX}: {len(text):,} characters; characters {half:,}-{len(text) - half:,} "
+            f"are not shown — {where}]"
+        )
+        block.content = f"{text[:half]}\n{note}\n{text[-half:]}"
+    return True
+
+
+def cut_long_outputs(messages: list[Message], outputs_dir: str | Path | None) -> int:
+    """``cut_long_output`` on every tool result of ``messages``, in place; how
+    many were cut. For results from before the cut existed: an old session's."""
+    cut = 0
+    for message in messages:
+        if isinstance(message.content, list):
+            for block in message.content:
+                if isinstance(block, ToolResultBlock) and cut_long_output(block, outputs_dir):
+                    cut += 1
+    return cut
 
 
 @dataclass
@@ -197,9 +278,13 @@ def _original(messages: list[Message], index: int, cleared: ToolResultBlock) -> 
 
 __all__ = [
     "CLEARED_PREFIX",
+    "CUT_PREFIX",
     "KEEP_TOOLS",
     "KEEP_TOOL_STEPS",
+    "MAX_RESULT_CHARS",
     "Clearing",
     "clear_old_tool_outputs",
+    "cut_long_output",
+    "cut_long_outputs",
     "output_file",
 ]
