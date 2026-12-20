@@ -319,10 +319,11 @@ func composerChecks(_ checks: Checks) {
 func launchChecks(_ checks: Checks) {
     print("launch settings")
 
-    func row(_ provider: String, _ model: String, efforts: [String]? = nil) -> ModelRow {
+    func row(_ provider: String, _ model: String, efforts: [String]? = nil, providerLabel: String? = nil) -> ModelRow {
         let listed = efforts.map { ",\"reasoning_efforts\":[" + $0.map { "\"\($0)\"" }.joined(separator: ",") + "]" } ?? ""
+        let named = providerLabel.map { ",\"provider_label\":\"\($0)\"" } ?? ""
         let json = """
-            {"model":"\(model)","provider":"\(provider)","wire_api":"chat","auth_mode":"api_key", \
+            {"model":"\(model)","provider":"\(provider)","wire_api":"chat","auth_mode":"api_key"\(named), \
             "label":"","family":"other","is_local":true, \
             "caps":{"tools":false,"vision":false,"reasoning":false,"streaming":true,"json_mode":false, \
             "context_window":8192,"max_output_tokens":null,"probed":false\(listed)}, \
@@ -400,6 +401,17 @@ func launchChecks(_ checks: Checks) {
     thinking.reasoningEffort = .xhigh
     thinking.selectedModel = ""
     checks.equal(thinking.reasoningEffort, nil, "…and so does one the router's generic list lacks")
+
+    // The model menu is one submenu per provider, in the order the service
+    // lists them, titled with the provider's name.
+    let groups = ModelGroup.grouping([
+        row("lmstudio", "qwen3", providerLabel: "LM Studio"),
+        row("gemini", "gemini-flash-latest", providerLabel: "Google Gemini API"),
+        row("lmstudio", "gemma", providerLabel: "LM Studio"),
+        row("lan", "swift-1.5"),
+    ])
+    checks.equal(groups.map(\.title), ["LM Studio", "Google Gemini API", "lan"], "models group by provider; a row with no provider name shows its id")
+    checks.equal(groups.first?.rows.map(\.model), ["qwen3", "gemma"], "…and a provider's models keep their order")
 }
 
 /// The context meter: usage events fill it without touching the conversation,

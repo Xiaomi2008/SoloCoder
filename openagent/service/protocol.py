@@ -86,6 +86,7 @@ class Method(StrEnum):
     AUTH_STATUS = "auth.status"
     AUTH_LOGOUT = "auth.logout"
     AUTH_LOGIN = "auth.login"
+    AUTH_SET_KEY = "auth.set_key"
     TOOL_LIST = "tool.list"
     SESSION_LIST = "session.list"
     SESSION_LOAD = "session.load"

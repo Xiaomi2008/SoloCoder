@@ -38,6 +38,13 @@ public struct SettingsView: View {
         ("gemini", "Gemini"),
     ]
 
+    /// Providers whose key the app can store: (service key, label, where to get one).
+    private let apiKeyProviders: [(String, String, String)] = [
+        ("gemini", "Google Gemini", "aistudio.google.com/apikey"),
+        ("anthropic", "Anthropic", "console.anthropic.com"),
+        ("openai", "OpenAI", "platform.openai.com/api-keys"),
+    ]
+
     public init() {}
 
     public var body: some View {
@@ -166,6 +173,22 @@ public struct SettingsView: View {
                         )
                         .font(.caption2)
                         .foregroundStyle(Theme.faint)
+                    }
+                }
+
+                SettingsSection(title: "API keys") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(apiKeyProviders, id: \.0) { provider in
+                            ApiKeyRow(
+                                provider: provider.0,
+                                label: provider.1,
+                                hint: provider.2,
+                                row: model.authRows.first { $0.provider == provider.0 }
+                            )
+                        }
+                        Text("Keys are kept in the macOS Keychain and never shown again. A Gemini key comes from Google AI Studio and is billed there, not through a Google AI Pro subscription; saving one lists the models it can call.")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.faint)
                     }
                 }
 
@@ -330,10 +353,17 @@ public struct SettingsView: View {
 private struct SettingsField: View {
     let placeholder: String
     @Binding var text: String
+    var secure = false
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField(placeholder, text: $text)
+        Group {
+            if secure {
+                SecureField(placeholder, text: $text)
+            } else {
+                TextField(placeholder, text: $text)
+            }
+        }
             .textFieldStyle(.plain)
             .font(.callout)
             .focused($focused)
@@ -348,6 +378,101 @@ private struct SettingsField: View {
                     .strokeBorder(focused ? Theme.accent : Theme.hairline, lineWidth: 1)
             )
             .frame(maxWidth: .infinity)
+    }
+}
+
+/// One provider's API key: where it comes from now, and a field to replace it.
+///
+/// The field is write-only. The service never answers a key back, so a saved
+/// key shows as "saved in Keychain", and pasting a new one replaces it.
+private struct ApiKeyRow: View {
+    @EnvironmentObject var model: AppModel
+    let provider: String
+    let label: String
+    let hint: String
+    let row: AuthProviderRow?
+
+    @State private var draft = ""
+    @State private var busy = false
+    @State private var notice: String?
+    @State private var error: String?
+
+    private var stored: Bool { row?.configured == true && row?.source == "keychain" }
+
+    private var state: (String, Color) {
+        guard let row, row.configured else { return ("not set", Theme.faint) }
+        return row.source == "env" ? ("from the environment", Theme.success) : ("saved in Keychain", Theme.success)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(label).font(.callout)
+                Text(state.0).font(.caption2).foregroundStyle(state.1)
+                Spacer()
+                if stored {
+                    Button("Remove") { Task { await remove() } }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(busy || !model.serviceAvailable)
+                }
+            }
+            HStack(spacing: 8) {
+                SettingsField(placeholder: row?.configured == true ? "paste a new key to replace it" : hint,
+                              text: $draft, secure: true)
+                    .onSubmit { Task { await save() } }
+                Button("Save") { Task { await save() } }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(busy || draft.trimmingCharacters(in: .whitespaces).isEmpty || !model.serviceAvailable)
+            }
+            if busy {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Saving…").font(.caption2).foregroundStyle(Theme.muted)
+                }
+            } else if let error {
+                Text(error).font(.caption2).foregroundStyle(Theme.danger)
+            } else if let notice {
+                Text(notice).font(.caption2).foregroundStyle(Theme.success)
+            }
+        }
+    }
+
+    private func save() async {
+        let key = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !busy else { return }
+        busy = true
+        notice = nil
+        error = nil
+        defer { busy = false }
+        let outcome = await model.saveApiKey(provider: provider, key: key)
+        if let failure = outcome.error {
+            error = failure
+            return
+        }
+        draft = ""
+        guard let result = outcome.result else { return }
+        if let discoveryError = result.discoveryError {
+            // Saved, but the key did not list: usually a key Google refused.
+            error = "saved, but listing its models failed: \(discoveryError)"
+        } else if result.models > 0 {
+            notice = "saved · \(result.models) model\(result.models == 1 ? "" : "s") available"
+        } else {
+            notice = "saved"
+        }
+    }
+
+    private func remove() async {
+        busy = true
+        notice = nil
+        error = nil
+        defer { busy = false }
+        if let failure = await model.removeApiKey(provider: provider) {
+            error = failure
+        } else {
+            notice = "removed"
+        }
     }
 }
 

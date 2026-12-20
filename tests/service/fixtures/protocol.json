@@ -4,6 +4,7 @@
   "methods": [
     "auth.login",
     "auth.logout",
+    "auth.set_key",
     "auth.status",
     "background.cancel",
     "background.list",

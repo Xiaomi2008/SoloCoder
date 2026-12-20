@@ -12,7 +12,7 @@ public enum Wire {
     public static let maxFrameBytes = 8 * 1024 * 1024
 
     public static let methods: Set<String> = [
-        "auth.login", "auth.logout", "auth.status",
+        "auth.login", "auth.logout", "auth.set_key", "auth.status",
         "background.cancel", "background.list",
         "browser.show",
         "config.get", "config.set",

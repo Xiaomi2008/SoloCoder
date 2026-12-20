@@ -446,6 +446,19 @@ private var draftSeed: String {
     (ProcessInfo.processInfo.environment["UI_PREVIEW_DRAFT"] ?? "").replacingOccurrences(of: "\\n", with: "\n")
 }
 
+private func previewModel(_ provider: String, _ providerLabel: String, _ model: String) -> ModelRow? {
+    let json = """
+        {"model":"\(model)","provider":"\(provider)","provider_label":"\(providerLabel)","wire_api":"chat", \
+        "auth_mode":"api_key","label":"","family":"other","is_local":false, \
+        "caps":{"tools":true,"vision":false,"reasoning":true,"streaming":true,"json_mode":false, \
+        "context_window":131072,"max_output_tokens":null,"probed":false}, \
+        "cost":{"kind":"free","input_per_mtok":null,"output_per_mtok":null}}
+        """
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    return try? decoder.decode(ModelRow.self, from: Data(json.utf8))
+}
+
 struct UIPreviewApp: App {
     @NSApplicationDelegateAdaptor(PreviewDelegate.self) private var delegate
     @StateObject private var model: AppModel = {
@@ -458,6 +471,13 @@ struct UIPreviewApp: App {
             ProcessInfo.processInfo.environment["UI_PREVIEW_NOSCOPE"] == nil
             ? "/Users/dev/Projects/SoloCoder" : ""
         model.modelPolicy = "local_first"
+        // The model menu's submenus: a local server, the Gemini API, ChatGPT.
+        model.modelRows = [
+            ("lmstudio", "LM Studio", "qwen3.5-9b"), ("lmstudio", "LM Studio", "gemma-4-12b"),
+            ("gemini", "Google Gemini API", "gemini-flash-latest"), ("gemini", "Google Gemini API", "gemini-pro-latest"),
+            ("openai_oauth", "ChatGPT Plus / Pro (unofficial)", "gpt-6.1-sol"),
+        ].compactMap { previewModel($0.0, $0.1, $0.2) }
+        model.selectedModel = "gemini/gemini-flash-latest"
         // The sidebar's states, one per shape the row has to handle: a title
         // that has to truncate at the column's width, a file from before titles
         // that falls back to its id, a session the service cannot read, and the

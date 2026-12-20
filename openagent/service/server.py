@@ -41,7 +41,7 @@ from openagent.core.tool import ToolContext
 from openagent.provider.auth.tokens import AuthRequired
 from openagent.provider.auth.broker import AuthBroker
 from openagent.provider.catalog import ModelCatalog
-from openagent.provider.model_ref import AuthMode, Capabilities, ModelRef
+from openagent.provider.model_ref import AuthMode, Capabilities, ModelRef, WireAPI
 from openagent.provider.registry import (
     BUILTIN_PROVIDERS,
     ProviderDependencyError,
@@ -572,6 +572,7 @@ class AgentService:
             Method.AUTH_STATUS: self._auth_status,
             Method.AUTH_LOGOUT: self._auth_logout,
             Method.AUTH_LOGIN: self._auth_login,
+            Method.AUTH_SET_KEY: self._auth_set_key,
             Method.TOOL_LIST: self._tool_list,
             Method.SESSION_LIST: self._session_list,
             Method.SESSION_LOAD: self._session_load,
@@ -1047,12 +1048,18 @@ class AgentService:
         if default_key and default_key not in {ref.key for ref in refs}:
             default_key = None
         return {
-            "models": [r.to_dict() for r in refs],
+            # The provider's name rides with each row: the app's model menu is
+            # one submenu per provider, titled with it.
+            "models": [{**r.to_dict(), "provider_label": self._provider_label(r.provider)} for r in refs],
             "policy": str(router.rules.policy),
             "default_model": default_key,
             "selected": selected,
             "discovery_errors": dict(self.catalog.discovery_errors),
         }
+
+    def _provider_label(self, provider: str) -> str:
+        spec = self.registry.endpoints.get(provider)
+        return spec.label if spec and spec.label else provider
 
     async def _model_probe(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
         ref = await self._resolve_model(params.get("model"))
@@ -1153,7 +1160,44 @@ class AgentService:
         provider = str(params.get("provider") or "")
         if not provider:
             raise RpcError(ErrorCode.INVALID_PARAMS, "provider is required")
-        return {"provider": provider, "removed": self.broker.delete_credentials(provider)}
+        removed = self.broker.delete_credentials(provider)
+        # Models listed with the key must leave the table with it.
+        self.catalog.forget(provider)
+        return {"provider": provider, "removed": removed}
+
+    async def _auth_set_key(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
+        """Store an API key in the Keychain, then list what it can call.
+
+        The key arrives over the user's own 0600 socket and goes straight to
+        the Keychain; it is never logged and never answered back.
+        """
+        from openagent.provider.auth.broker import API_KEY_PROVIDERS
+
+        provider = str(params.get("provider") or "").strip()
+        api_key = str(params.get("api_key") or "").strip()
+        if not provider or not api_key:
+            raise RpcError(ErrorCode.INVALID_PARAMS, "provider and api_key are required")
+        try:
+            spec = self.registry.endpoint(provider)
+        except KeyError as exc:
+            raise RpcError(ErrorCode.INVALID_PARAMS, str(exc)) from exc
+        if spec.auth_mode is not AuthMode.API_KEY:
+            raise RpcError(ErrorCode.INVALID_PARAMS, f"'{provider}' takes no API key ({spec.auth_mode})")
+
+        known = API_KEY_PROVIDERS.get(provider)
+        self.broker.save_api_key(provider, api_key, label=known.label if known else spec.label)
+        self.catalog.forget(provider)
+        models = 0
+        # Gemini's ids rotate, and a user server is listed only by discovery;
+        # the other built-ins keep their curated rows.
+        if spec.discover_path and (spec.wire_api is WireAPI.GEMINI or provider not in BUILTIN_PROVIDERS):
+            models = len((await self.catalog.discover(provider)).get(provider, []))
+        return {
+            "provider": provider,
+            "saved": True,
+            "models": models,
+            "discovery_error": self.catalog.discovery_errors.get(provider),
+        }
 
     async def _auth_login(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
         raise RpcError(

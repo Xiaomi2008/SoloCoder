@@ -37,7 +37,6 @@ class ProviderDependencyError(RuntimeError):
 # stack trace in the middle of the app's UI.
 OPTIONAL_EXTRAS = {
     WireAPI.OLLAMA_CHAT: "openagent[ollama]",
-    WireAPI.GEMINI: "openagent[google]",
 }
 
 def codex_client_version(default: str = "0.164.0") -> str:
@@ -212,10 +211,13 @@ CLOUD_ENDPOINTS: tuple[EndpointSpec, ...] = (
         label="Google Gemini API",
         wire_api=WireAPI.GEMINI,
         auth_mode=AuthMode.API_KEY,
-        base_url=None,
-        default_model="gemini-2.0-flash",
-        default_caps=Capabilities(tools=True, vision=True, streaming=True, context_window=1000000, max_output_tokens=8192),
-        docs_url="https://ai.google.dev",
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        # Lists every model the key may call; the catalog keeps the chat ones.
+        discover_path="/models?pageSize=1000",
+        # Google's rolling alias: a dated id 404s once it is retired for new keys.
+        default_model="gemini-flash-latest",
+        default_caps=Capabilities(tools=True, vision=True, reasoning=True, streaming=True, context_window=1048576, max_output_tokens=65536),
+        docs_url="https://aistudio.google.com/apikey",
     ),
 )
 
@@ -493,9 +495,14 @@ class ProviderRegistry:
             return OllamaProvider(**kwargs)
 
         if ref.wire_api is WireAPI.GEMINI:
-            from openagent.provider.google import GoogleProvider
+            from openagent.provider.gemini_rest import GeminiRestProvider
 
-            return GoogleProvider(model=ref.model, api_key=creds.api_key)
+            return GeminiRestProvider(
+                model=ref.model,
+                api_key=creds.api_key,
+                base_url=ref.base_url,
+                default_headers=headers or None,
+            )
 
         raise ValueError(f"No adapter for wire API '{ref.wire_api}'")
 

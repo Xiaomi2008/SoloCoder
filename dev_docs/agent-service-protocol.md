@@ -80,7 +80,8 @@ forever. A new terminal event type is therefore additive, not breaking.
 | `model.add_endpoint` | `name`, `base_url`, `wire_api` (`openai-chat`\|`openai-responses`\|`anthropic-messages`\|`ollama-chat`\|`gemini`), `label` (optional), `local` (bool), `requires_key` (bool), `tools` (bool), `context_window` (int) | `{"endpoint": {…}, "models": [ModelRef…], "discovery_error": str\|null}` — persists the endpoint and discovers it in one call |
 | `model.remove_endpoint` | `name` | `{"name": …, "removed": bool}` — built-in endpoints are refused |
 | `auth.status` | — | `{"providers":[…], "servers":[…]}` (same rows as `cli_coder auth status`) |
-| `auth.logout` | `provider` | `{"ok": true}` |
+| `auth.logout` | `provider` | `{"provider":…, "removed": bool}` — also drops the models listed with that credential |
+| `auth.set_key` | `provider`, `api_key` | `{"provider", "saved": true, "models": int, "discovery_error": str\|null}` — stores the key in the Keychain (never echoed); for Gemini and user servers, lists the models it can call |
 | `auth.login` | `provider` | `NOT_IMPLEMENTED` in v1 — needs an interactive browser, keep it in the CLI |
 | `tool.list` | — | `{"tools":[{"name","description","risk","requires_permission"}]}` |
 | `session.list` | — | `{"sessions":[{"session_id","path","updated_at","message_count"}]}` |

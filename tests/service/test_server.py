@@ -797,6 +797,10 @@ async def test_model_list_reports_policy_and_selection(connected: ServiceClient)
     assert data["policy"] == "local_first"
     assert "selected" in data
     assert {m["provider"] for m in data["models"]} >= {"lmstudio", "anthropic"}
+    # The app's model menu groups rows under these names.
+    labels = {m["provider"]: m["provider_label"] for m in data["models"]}
+    assert labels["lmstudio"] == "LM Studio"
+    assert labels["gemini"] == "Google Gemini API"
 
 
 async def test_add_endpoint_discovers_and_updates_the_model_list(harness: Harness):
@@ -1078,6 +1082,58 @@ async def test_auth_login_is_refused_with_a_usable_hint(connected: ServiceClient
         await connected.call(Method.AUTH_LOGIN, {"provider": "anthropic"})
     assert exc.value.code == ErrorCode.NOT_IMPLEMENTED
     assert "openagent auth login" in exc.value.message
+
+
+async def test_an_api_key_is_stored_listed_and_removed(harness: Harness, monkeypatch):
+    """The app stores a Gemini key over the socket; the key is never answered
+    back, its models are read at once, and logout takes them away again."""
+    from openagent.provider.auth.broker import AuthBroker
+
+    class Store(dict):
+        get_secret = dict.get
+
+        def set_secret(self, name, value):
+            self[name] = value
+            return True
+
+        def delete_secret(self, name):
+            return self.pop(name, None) is not None
+
+        def quarantine_secret(self, name):
+            return self.pop(name, None)
+
+    service = await harness.serve()
+    broker = AuthBroker(store=Store(), env={})  # never the real Keychain
+    service.broker = broker
+    service.registry.broker = broker
+    asked: list[str] = []
+    forgotten: list[str] = []
+
+    async def discover(provider=None, **kwargs):
+        asked.append(provider)
+        return {provider: [service.registry.ref(provider, "gemini-3-flash-preview")]}
+
+    monkeypatch.setattr(service.catalog, "discover", discover)
+    monkeypatch.setattr(service.catalog, "forget", forgotten.append)
+    client = await harness.connect(service)
+
+    result = await client.call(Method.AUTH_SET_KEY, {"provider": "gemini", "api_key": " AIza-secret "})
+    assert result == {"provider": "gemini", "saved": True, "models": 1, "discovery_error": None}
+    assert "AIza" not in json.dumps(result)
+    assert broker.load_credentials("gemini").api_key == "AIza-secret"
+    assert asked == ["gemini"]
+    row = next(r for r in (await client.auth_status())["providers"] if r["provider"] == "gemini")
+    assert row["configured"] is True
+
+    removed = await client.call(Method.AUTH_LOGOUT, {"provider": "gemini"})
+    assert removed["removed"] is True
+    assert forgotten == ["gemini", "gemini"]
+
+    for bad in ({"provider": "gemini"}, {"provider": "nope", "api_key": "k"},
+                {"provider": "anthropic_oauth", "api_key": "k"}):
+        with pytest.raises(RpcError) as exc:
+            await client.call(Method.AUTH_SET_KEY, bad)
+        assert exc.value.code == ErrorCode.INVALID_PARAMS
 
 
 async def test_a_run_compacts_against_the_models_own_window(
