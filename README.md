@@ -14,6 +14,18 @@ A capable autonomous coding agent running entirely locally—powered by Qwen3.5-
 - [`dev_docs/HANDOFF.md`](dev_docs/HANDOFF.md) — current state, verified gates, outstanding items, next task. **Read this to resume after a restart.**
 - [`dev_docs/mac-agent-app-architecture.md`](dev_docs/mac-agent-app-architecture.md) — the plan: SoloCoder → a native SwiftUI Mac agent app (Python engine as a sidecar over a Unix socket), local LLMs + subscription cloud models.
 
+## Install the Mac App
+
+Needs an Apple Silicon Mac on macOS 14 or later:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Xiaomi2008/SoloCoder/main/scripts/install.sh | bash
+```
+
+This puts `SoloCoder.app` in `/Applications`; run it again to update. To install for yourself only, end the line with `| SOLOCODER_DEST=~/Applications bash`. The app is not notarized by Apple, so use this command rather than a browser download, which macOS blocks.
+
+On first launch, choose a working folder in the status bar, then use a local model server (LM Studio, Ollama) or add an API key in Settings.
+
 ## Quick Start
 
 ```bash
