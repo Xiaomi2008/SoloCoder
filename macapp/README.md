@@ -183,14 +183,14 @@ must be vision-capable.
 **Computer use** is off by default. Settings → Computer use turns on the macOS
 GUI tools (`screenshot`, `click`, `double_click`, `type_text`, `key_combination`,
 `move_mouse`, `scroll`, `wait`); the toggle persists and restarts the service,
-because the tool set is fixed when `serve` starts. It needs the optional
-dependencies and macOS permissions:
+because the tool set is fixed when `serve` starts. `SoloCoder.app` carries the
+dependencies; a run from a checkout needs them installed:
 
 ```sh
 uv pip install -e ".[computer-use]"
 ```
 
-and Screen Recording + Accessibility permission for the process driving the GUI.
+Both need Screen Recording + Accessibility permission for the process driving the GUI.
 The model must be vision-capable: the loop is screenshot → model reads image →
 click coordinates. The app passes `--computer-use` to its sidecar only when the
 setting is on; `agent-checks` asserts the flag exposes the tools and that without
