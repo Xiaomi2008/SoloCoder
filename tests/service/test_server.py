@@ -1161,3 +1161,61 @@ async def test_a_run_compacts_against_the_models_own_window(
     usage = [e for e in events if getattr(e, "type", None) == "context_usage"]
     assert usage and usage[-1].context_window == ref.caps.context_window
     assert 0 < usage[-1].used_tokens < usage[-1].compact_at < ref.caps.context_window
+
+
+async def test_a_server_that_needs_a_key_is_added_then_unlocked_and_can_move(harness: Harness):
+    """The app's Add form: add the server, save its key, read its models. Adding
+    the same name again at a new address keeps the key."""
+    from openagent.provider.auth.broker import AuthBroker
+
+    class Store(dict):
+        get_secret = dict.get
+
+        def set_secret(self, name, value):
+            self[name] = value
+            return True
+
+        def delete_secret(self, name):
+            return self.pop(name, None) is not None
+
+        def quarantine_secret(self, name):
+            return self.pop(name, None)
+
+    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
+        allowed = "authorization: bearer right-key\r\n" in head
+        body = json.dumps({"data": [{"id": "big"}, {"id": "small"}]} if allowed else {"error": "no"}).encode()
+        status = "200 OK" if allowed else "401 Unauthorized"
+        writer.write(
+            f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
+        )
+        await writer.drain()
+        writer.close()
+
+    servers = [await asyncio.start_server(handler, "127.0.0.1", 0) for _ in range(2)]
+    old, new = (f"http://127.0.0.1:{s.sockets[0].getsockname()[1]}/v1" for s in servers)
+    try:
+        service = await harness.serve()
+        broker = AuthBroker(store=Store(), env={})  # never the real Keychain
+        service.broker = broker
+        service.registry.broker = broker
+        client = await harness.connect(service)
+
+        added = await client.add_endpoint("nas", old, local=True, requires_key=True)
+        assert added["models"] == []
+        # The app recognises these words and points at its own key field.
+        assert "needs an API key" in added["discovery_error"]
+
+        wrong = await client.call(Method.AUTH_SET_KEY, {"provider": "nas", "api_key": "wrong"})
+        assert wrong["models"] == 0 and "needs an API key" in wrong["discovery_error"]
+
+        right = await client.call(Method.AUTH_SET_KEY, {"provider": "nas", "api_key": "right-key"})
+        assert right == {"provider": "nas", "saved": True, "models": 2, "discovery_error": None}
+
+        moved = await client.add_endpoint("nas", new, local=True, requires_key=True)
+        assert moved["endpoint"]["base_url"] == new
+        assert len(moved["models"]) == 2
+    finally:
+        for server in servers:
+            server.close()
