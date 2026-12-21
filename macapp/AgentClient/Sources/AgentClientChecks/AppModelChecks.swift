@@ -412,6 +412,14 @@ func launchChecks(_ checks: Checks) {
     ])
     checks.equal(groups.map(\.title), ["LM Studio", "Google Gemini API", "lan"], "models group by provider; a row with no provider name shows its id")
     checks.equal(groups.first?.rows.map(\.model), ["qwen3", "gemma"], "…and a provider's models keep their order")
+
+    // Adding a server, saving its key and listing its models fail separately.
+    let refused = "http://nas:8080/v1/models needs an API key — store it with: auth login nas --api-key <key>"
+    checks.equal(EndpointAdded(name: "nas", models: 1, discoveryError: nil).message, "added nas · 1 model discovered", "an added server says what it serves")
+    checks.expect(!EndpointAdded(name: "nas", models: 0, discoveryError: refused).message.contains("auth login"), "a missing key points at the form, not at a terminal command")
+    checks.expect(EndpointAdded(name: "nas", models: 0, discoveryError: refused, sentKey: true).message.contains("refused that API key"), "…and a wrong one says it was refused")
+    checks.equal(EndpointAdded(name: "nas", models: 0, discoveryError: nil, sentKey: true, keyError: "locked").message, "added nas, but its API key was not saved: locked", "a key that was not saved is not a success")
+    checks.expect(!EndpointAdded(name: "nas", models: 0, discoveryError: nil, sentKey: true, keyError: "locked").succeeded, "…so the form keeps what was typed")
 }
 
 /// The context meter: usage events fill it without touching the conversation,

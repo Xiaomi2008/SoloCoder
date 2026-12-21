@@ -590,12 +590,13 @@ async def test_reasoning_arrives_before_the_answer_and_never_becomes_history():
     assert "think-" not in carried, "the model's private reasoning leaked into history"
 
 
-async def test_reasoning_effort_reaches_every_provider_turn():
+async def test_reasoning_effort_reaches_every_provider_turn(tmp_path, monkeypatch):
     """The knob is per-run and applies to every turn of it, not just the first.
 
     A tool loop is several provider calls; thinking turned off has to stay off
     across them, or the second turn is slow again for no visible reason.
     """
+    monkeypatch.chdir(tmp_path)  # an unscoped `touch` writes into the cwd
     registry, _ = scoped_registry()
     provider = ScriptedStreamProvider(
         [tool_turn("touch", {"name": "note.txt"}), text_turn("done")]
@@ -610,10 +611,11 @@ async def test_reasoning_effort_reaches_every_provider_turn():
     assert all(c["kwargs"].get("reasoning_effort") == "none" for c in provider.calls)
 
 
-async def test_session_id_reaches_every_provider_turn():
+async def test_session_id_reaches_every_provider_turn(tmp_path, monkeypatch):
     """basalt runs a turn in the slot its session's conversation sits in; a turn
     without the id is placed by prompt alone, and a compacted history is read
     again from scratch."""
+    monkeypatch.chdir(tmp_path)  # an unscoped `touch` writes into the cwd
     registry, _ = scoped_registry()
     provider = ScriptedStreamProvider(
         [tool_turn("touch", {"name": "note.txt"}), text_turn("done")]

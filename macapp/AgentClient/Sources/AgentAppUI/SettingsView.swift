@@ -26,6 +26,7 @@ public struct SettingsView: View {
     @State private var endpointWireApi = "openai-chat"
     @State private var endpointLocal = true
     @State private var endpointRequiresKey = false
+    @State private var endpointKey = ""
     @State private var endpointBusy = false
     @State private var endpointNotice: String?
     @State private var endpointError: String?
@@ -218,11 +219,23 @@ public struct SettingsView: View {
                                 Text("Label").font(.caption2).foregroundStyle(Theme.faint)
                                 SettingsField(placeholder: "optional display name", text: $endpointLabel)
                             }
+                            if endpointRequiresKey {
+                                GridRow {
+                                    Text("API key").font(.caption2).foregroundStyle(Theme.faint)
+                                    SettingsField(
+                                        placeholder: "paste the key, or leave empty to keep the saved one",
+                                        text: $endpointKey, secure: true
+                                    )
+                                }
+                            }
                         }
 
                         HStack(spacing: 14) {
                             Toggle("Local network", isOn: $endpointLocal)
                             Toggle("Requires API key", isOn: $endpointRequiresKey)
+                                .onChange(of: endpointRequiresKey) { _, on in
+                                    if !on { endpointKey = "" }
+                                }
                             Spacer()
                             Button {
                                 Task { await addEndpoint() }
@@ -254,7 +267,7 @@ public struct SettingsView: View {
                                 .font(.caption2)
                                 .foregroundStyle(Theme.faint)
                         } else {
-                            Text("Base URL is the server root — usually ends in /v1 for OpenAI-compatible servers. The service appends its model-list path, discovers what is served, and refreshes the table below.")
+                            Text("Base URL is the server root — usually ends in /v1 for OpenAI-compatible servers. The service appends its model-list path, discovers what is served, and refreshes the table below. Adding a name again replaces that server's address. A key is kept in the macOS Keychain.")
                                 .font(.caption2)
                                 .foregroundStyle(Theme.faint)
                         }
@@ -311,19 +324,20 @@ public struct SettingsView: View {
             wireApi: endpointWireApi,
             label: endpointLabel.trimmingCharacters(in: .whitespaces),
             local: endpointLocal,
-            requiresKey: endpointRequiresKey
+            requiresKey: endpointRequiresKey,
+            apiKey: endpointKey.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         guard let error = outcome.error else {
             guard let result = outcome.result else {
                 endpointError = "the service answered without a result"
                 return
             }
-            if let discoveryError = result.discoveryError {
-                endpointError = "added \(result.endpoint.name), but discovery failed: \(discoveryError)"
+            guard result.succeeded else {
+                endpointError = result.message
                 return
             }
-            let count = result.models.count
-            endpointNotice = "added \(result.endpoint.name) · \(count) model\(count == 1 ? "" : "s") discovered"
+            endpointNotice = result.message
+            endpointKey = ""
             endpointName = ""
             endpointBaseURL = ""
             endpointLabel = ""

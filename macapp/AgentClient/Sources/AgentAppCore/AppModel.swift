@@ -1232,14 +1232,19 @@ public final class AppModel: ObservableObject {
     /// then calls `model.list` again because the table is the UI's source of
     /// truth. A reachable server with no models is not an add failure: the
     /// result carries a `discoveryError`, and the model list stays unchanged.
+    ///
+    /// `apiKey` is saved once the server exists, since the service takes a key
+    /// only for a provider it knows, and saving it lists the models again. Empty
+    /// leaves alone a key already saved under this name.
     public func addEndpoint(
         name: String,
         baseURL: String,
         wireApi: String,
         label: String,
         local: Bool,
-        requiresKey: Bool
-    ) async -> (result: EndpointAddResult?, error: String?) {
+        requiresKey: Bool,
+        apiKey: String = ""
+    ) async -> (result: EndpointAdded?, error: String?) {
         guard let client else {
             return (nil, SendBlock.notConnected.reason)
         }
@@ -1252,8 +1257,17 @@ public final class AppModel: ObservableObject {
                 local: local,
                 requiresKey: requiresKey
             )
-            await refreshModels()
-            return (result, nil)
+            let added = result.endpoint.name
+            guard requiresKey, !apiKey.isEmpty else {
+                await refreshModels()
+                return (EndpointAdded(name: added, models: result.models.count, discoveryError: result.discoveryError), nil)
+            }
+            let key = await saveApiKey(provider: added, key: apiKey)
+            guard let saved = key.result else {
+                await refreshModels()
+                return (EndpointAdded(name: added, models: 0, discoveryError: nil, sentKey: true, keyError: key.error ?? "no answer from the service"), nil)
+            }
+            return (EndpointAdded(name: added, models: saved.models, discoveryError: saved.discoveryError, sentKey: true), nil)
         } catch {
             return (nil, Self.describe(error))
         }
