@@ -37,12 +37,15 @@ SIGN="${SIGN:--}"
 PY_VERSION="3.14"
 # The service's own import set. `streamlit` is a core dependency of the project
 # (the legacy `server.py` web UI) and is not in this list; the `web` extra is
-# lxml and primp, 32 MB for a search tool that needs an API key, and
-# `computer-use` is pyobjc, which needs Accessibility grants a bundled app does
-# not have. Both are flags to add later, not omissions to rediscover.
+# lxml and primp, 32 MB for a search tool that needs an API key: a flag to add
+# later, not an omission to rediscover.
+# `pyautogui`, `pillow` and the two pyobjc frameworks are what the computer-use
+# tools import (19 MB). They have to be in the bundle: its interpreter runs with
+# `-I` and sees no package installed anywhere else, so a user cannot add them.
 # `playwright` is the browser tools' driver (158 MB, its Node runtime
 # included); the app drives the installed Chrome, so no browser is downloaded.
 DEPS="mcp openai anthropic httpx google-genai ollama playwright"
+DEPS="$DEPS pyautogui pillow pyobjc-framework-Quartz pyobjc-framework-Cocoa"
 
 # The Swift build, with its output kept. `| tail -1` on a *failing* build prints
 # a code frame and hides the error line, and the script then exits with that
@@ -188,8 +191,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key>                    <string>SoloCoder</string>
     <key>CFBundleDisplayName</key>             <string>SoloCoder</string>
     <key>CFBundlePackageType</key>             <string>APPL</string>
-    <key>CFBundleShortVersionString</key>      <string>0.1.0</string>
-    <key>CFBundleVersion</key>                 <string>1</string>
+    <key>CFBundleShortVersionString</key>      <string>0.1.1</string>
+    <key>CFBundleVersion</key>                 <string>2</string>
     <key>CFBundleInfoDictionaryVersion</key>   <string>6.0</string>
     <key>LSMinimumSystemVersion</key>          <string>14.0</string>
     <key>NSHighResolutionCapable</key>         <true/>

@@ -79,6 +79,14 @@ main() {
     echo
     echo "Installed $app"
     echo "Open it with:  open \"$app\""
+
+    # The one tool set that needs something from outside the app. Said, not
+    # installed: it is a global npm package, and off by default in the app.
+    if ! PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" command -v agent-desktop >/dev/null; then
+        echo
+        echo "Optional: Settings > Desktop apps needs agent-desktop, which is not installed."
+        echo "With Node.js, install it with:  npm install -g agent-desktop"
+    fi
 }
 
 main "$@"

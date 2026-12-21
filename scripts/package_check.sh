@@ -116,7 +116,10 @@ check "imports (scrubbed env)" bash -c '
     py="$1/Contents/Resources/sidecar/python/bin/python3"
     "${scrub[@]}" "$py" -I -B -u "$1/Contents/Resources/sidecar/app/cli_coder.py" --help > /dev/null
     "${scrub[@]}" "$py" -I -B -c "
-import mcp, anthropic, openai, httpx, google.genai, ollama
+import mcp, anthropic, openai, httpx, google.genai, ollama, playwright
+# What the computer-use tools import, each inside a function: a bundle without
+# them starts, offers the tools, and fails every call.
+import pyautogui, PIL.Image, Quartz, AppKit
 print(\"deps ok\")
 " ' _ "$WORK/SoloCoder.app"
 
