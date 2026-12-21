@@ -26,6 +26,56 @@ This puts `SoloCoder.app` in `/Applications`; run it again to update. To install
 
 On first launch, choose a working folder in the status bar, then use a local model server (LM Studio, Ollama) or add an API key in Settings.
 
+## Computer Use on a Mac
+
+The agent can work your Mac for you in three ways. All three are **off by default** in the Mac app; turn on the ones you want in **Settings**.
+
+| Setting | What the agent can do | What it needs |
+|---|---|---|
+| **Computer use** | See the screen, move the mouse, click and type | Nothing to install: the packages are in the app (0.1.1 or later) |
+| **Desktop apps** | Use the buttons and fields of other apps by name | [`agent-desktop`](https://github.com/vercel-labs/agent-desktop), installed separately |
+| **Browser use** | Work in its own browser window | Google Chrome |
+
+### Install what's missing
+
+**Mac app:** only Desktop apps needs an extra install. With [Node.js](https://nodejs.org) 18 or later:
+
+```bash
+npm install -g agent-desktop
+```
+
+For Browser use, also turn on **Use my installed Google Chrome**. The agent gets its own profile; your windows and sign-ins are untouched.
+
+**Running the app from a checkout** instead of the installed app, install the Python packages:
+
+```bash
+uv pip install -e ".[computer-use]"    # pyautogui, Pillow, pyobjc
+uv pip install -e ".[browser]"         # Playwright, for Browser use
+```
+
+### Turn it on
+
+1. In SoloCoder, open **Settings → Computer use** and turn on **Expose macOS GUI tools**. (For the others: **Let the agent use other apps**, **Let the agent use its own browser**.) Stop any run first; the switches are locked while one is active.
+2. Allow SoloCoder in macOS, under **System Settings → Privacy & Security**. Browser use needs neither of these.
+   - **Accessibility**, to click and type (Computer use and Desktop apps)
+   - **Screen Recording**, to take screenshots (Computer use and Desktop apps)
+
+   The Computer use section shows whether each is allowed, with a button that opens the right page.
+3. Quit SoloCoder and open it again.
+4. Choose a model that can read images, and try: *"Take a screenshot and tell me what you see."*
+
+When running from a checkout in a terminal, give the permissions to that terminal app instead. The terminal agent (`cli_coder.py`) does not have these tools; they are for the Mac app.
+
+### If it doesn't work
+
+| What you see | What to do |
+|---|---|
+| `pyautogui not installed` | Mac app: update it with the install command above. From a checkout: install the `computer-use` packages. |
+| `macOS has not granted Screen Recording` or `Accessibility` | Allow it in System Settings, then quit and reopen SoloCoder. |
+| `agent-desktop is not installed` | Run `npm install -g agent-desktop`, then reopen SoloCoder. |
+
+The agent controls your real mouse and keyboard, so keep an eye on it and close anything private first. More detail is in the [computer use guide](docs/computer-use-guide.md).
+
 ## Quick Start
 
 ```bash
@@ -277,7 +327,7 @@ However, for most day-to-day coding tasks—reading files, writing functions, de
 | Shell Management | `bash`, `bash_background`, `bash_output`, `kill_shell` |
 | Task Manager | `todo_write`, `todo_update`, `todo_list` |
 | Web & Search | `web_search`, `web_fetch` (requires optional deps) |
-| Computer Use | `screenshot`, `click`, `type_text`, `key_combination` (macOS GUI automation, requires `computer-use` deps) |
+| Computer Use | `screenshot`, `click`, `type_text`, `key_combination` (macOS GUI automation; see [Computer Use on a Mac](#computer-use-on-a-mac)) |
 | Video | `view_video` (for an endpoint with `"video": true` in its config, e.g. Qwen3.8 on basalt) |
 | Planning | `enter_plan_mode`, `exit_plan_mode` |
 | User Interaction | `ask_user_question` |
