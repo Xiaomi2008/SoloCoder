@@ -1,0 +1,53 @@
+"""python -m voice_server [--fake] [--port 8160] [--api-key-file FILE] ..."""
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import time
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="python -m voice_server", description=__doc__)
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=8160)
+    ap.add_argument("--api-key-file", help="clients must send 'Authorization: Bearer <key>'; no file, no auth")
+    ap.add_argument("--fake", action="store_true", help="tone and echo engines, no models (for trying clients)")
+    ap.add_argument("--stt-model", default="nvidia/nemotron-3.5-asr-streaming-0.6b")
+    ap.add_argument("--stt-device", default="cpu")
+    ap.add_argument("--stt-threads", type=int, default=8)
+    ap.add_argument("--stt-lookahead", type=int, default=3, help="right-context frames: 0, 3, 6 or 13 (80 ms each)")
+    ap.add_argument("--tts-model", default="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
+    ap.add_argument("--tts-device", default="cuda")
+    ap.add_argument("--tts-chunk-size", type=int, default=2, help="codec steps per audio chunk (83 ms each)")
+    a = ap.parse_args()
+
+    api_key = None
+    if a.api_key_file:
+        api_key = pathlib.Path(os.path.expanduser(a.api_key_file)).read_text().strip() or None
+
+    if a.fake:
+        from .fakes import FakeStt, FakeTts
+        stt, tts = FakeStt(), FakeTts(chunk_delay=0.05)
+    else:
+        from .stt import NemotronStt
+        from .tts import QwenTts
+        t = time.perf_counter()
+        tts = QwenTts(a.tts_model, a.tts_device, a.tts_chunk_size)
+        print(f"[voice] tts {a.tts_model} on {a.tts_device}: {len(tts.voices)} voices, "
+              f"{tts.sample_rate} Hz, ready in {time.perf_counter() - t:.1f}s", flush=True)
+        t = time.perf_counter()
+        stt = NemotronStt(a.stt_model, a.stt_device, a.stt_threads, a.stt_lookahead)
+        stt.warmup()
+        print(f"[voice] stt {a.stt_model} on {a.stt_device}: {stt.latency_ms} ms chunks, "
+              f"ready in {time.perf_counter() - t:.1f}s", flush=True)
+
+    import uvicorn
+
+    from .app import create_app
+    print(f"[voice] listening on {a.host}:{a.port}, auth {'on' if api_key else 'OFF'}", flush=True)
+    uvicorn.run(create_app(stt, tts, api_key), host=a.host, port=a.port, log_level="warning", ws_max_size=1 << 20)
+
+
+if __name__ == "__main__":
+    main()

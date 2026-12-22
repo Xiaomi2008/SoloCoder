@@ -1,0 +1,77 @@
+# voice_server: SoloCoder's speech server
+
+Streaming speech-to-text and text-to-speech over WebSockets, for voice mode. It runs on the
+GPU machine next to the LLM server (Basalt) and handles only audio: the agent, its tools
+and the conversation stay in SoloCoder on the Mac.
+
+| | Model | Where | Measured on TaoPC |
+|---|---|---|---|
+| Speech to text | `nvidia/nemotron-3.5-asr-streaming-0.6b` (English, Chinese and 38 more; language detected per utterance or pinned) | CPU, 8 threads | 320 ms chunks, ~67 ms compute each; final text ~130 ms after the audio ends |
+| Text to speech | `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` via faster-qwen3-tts (CUDA graphs) | one GPU (the RTX 4080) | first audio 55-90 ms, 2.8 GB; 250-470 ms while Basalt generates on the same card |
+
+## Running it
+
+```sh
+# on the GPU machine, in a folder holding voice_server/
+UV=/path/to/uv voice_server/deploy/install.sh     # .venv: torch cu128 + voice_server/requirements.txt
+voice_server/deploy/start-voice-server.sh         # port 8160, GPU 1, key ~/.config/xolotl/api-key
+curl localhost:8160/healthz                        # {"ok": true}
+```
+
+`start-voice-server.sh` takes `VOICE_GPU`, `VOICE_PORT` and `VOICE_KEY_FILE`, and does nothing if
+the server is already up. `python -m voice_server --help` lists the model options; `--fake`
+serves a tone and an echo instead of models, for working on a client anywhere.
+
+On TaoPC the server lives in `~/Projects/solocoder-voice/` (a copy of this folder: update it with
+`rsync -a --delete --exclude __pycache__ voice_server TaoPC:Projects/solocoder-voice/` and restart),
+logs to `voice-server.log` there, and starts at boot from a crontab `@reboot` line 30 s after Basalt.
+
+### Sharing the GPU with Basalt
+
+Basalt fills every card it uses up to its reserve. Its config (`basalt-all-main.json`) sets
+`"peer-reserve-mib": 4000` in `engine`, so the 4080 (Basalt's peer card) keeps room for
+the TTS model whichever of the two starts first. `vram-reserve-mib` is the main card's
+reserve and is not the one to raise. Giving the 4080 8 GB cost Basalt about 5% decode speed.
+
+Check from another machine (sends a WAV at real-time pace and speaks a sentence):
+
+```sh
+uv run --with websockets python -m voice_server.check --url ws://<host>:8160 \
+    --api-key-file <key file> --wav hello.wav --say "你好，我是 SoloCoder。" --out reply.wav
+```
+
+## Protocol
+
+Every route but `/healthz` needs `Authorization: Bearer <key>` (WebSockets close with 1008
+without it). JSON messages are text frames; audio is binary frames of 16-bit little-endian
+mono PCM. Errors are `{"type": "error", "message": ...}` and leave the socket open.
+
+`GET /v1/status` gives both models, devices, sample rates, the voices and the languages.
+
+### `/v1/stt`: speech to text, one utterance at a time
+
+| Client sends | Server answers |
+|---|---|
+| `{"type": "start", "language": "auto" \| "en" \| "zh"}` | `{"type": "ready", "language": ...}` |
+| binary audio, 16 kHz, any frame size (20 ms is typical) | `{"type": "partial", "text": ...}` each time the transcript grows (the whole text so far) |
+| `{"type": "end"}` when the user has finished speaking | `{"type": "final", "text", "language": "en" \| "zh", "audio_ms", "finalize_ms"}` |
+| `{"type": "cancel"}` | `{"type": "cancelled"}` |
+
+A new `start` drops an unfinished utterance. The client decides when an utterance ends (voice
+activity and turn detection run on the Mac); the server adds 0.6 s of silence at `end` so the
+last words get their right context, computed at once rather than waited for. `language` in
+`final` is the pinned one, else the model's tag, else whichever script dominates the text.
+
+### `/v1/tts`: text to speech, sentence by sentence
+
+| Client sends | Server answers |
+|---|---|
+| `{"type": "speak", "id", "text", "language": "auto" \| "en" \| "zh", "voice": "aiden"}` | `{"type": "start", "id", "sample_rate": 24000, "language"}`, binary audio chunks, then `{"type": "end", "id", "audio_ms", "first_audio_ms"}` |
+| `{"type": "cancel"}` (the user started talking) | `{"type": "cancelled", "id", "audio_ms"}` for the sentence being spoken, and `{"type": "cancelled", "id"}` for each one queued |
+
+`speak` messages queue and play in order, so a client sends each sentence as soon as the LLM
+finishes it. Text is at most 2000 characters. With `language: "auto"` a sentence is Chinese
+when its Chinese characters outnumber its Latin words, so "我改了 server.py" stays Chinese.
+On `cancel` the server stops making audio at once, but chunks already on their way still
+arrive. A client that cancels stops its own playback and drops binary frames until the
+`cancelled` for the current sentence, which always comes after that sentence's last chunk.
