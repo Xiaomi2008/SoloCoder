@@ -28,6 +28,12 @@ AgentClient/
     AppModel.swift                runs, permissions, models, sessions
     Commands.swift                the command palette's search and ranking
     Sidecar.swift                 spawns the service in development
+    Voice/                        voice mode (see below)
+      SpokenSentences.swift       a streaming answer -> sentences worth saying
+      VoiceTurns.swift            who talks when: barge-in, split turns, steering
+      VoiceServer.swift           the speech server's sockets, address and key
+      VoiceAudio.swift            mic and speaker, with echo cancellation
+      VoiceMode.swift             wires them to the run on screen
   Sources/AgentAppUI/             the views, as a library
     RootView.swift                chat, tool rows, permission sheet, pickers,
                                   the ⌘K command palette
@@ -46,6 +52,30 @@ it, so the state machine and the app model are checked headless. `AgentAppUI` is
 the views, and a screenshot harness can import *it* — the pixels are still the
 only thing no automated check reaches, and `ui-preview` is how they get looked
 at.
+
+## Voice mode
+
+The mic button in the composer (⇧⌘V) makes the session hands-free: talk, pause,
+and the agent answers aloud; talk over it to interrupt. The speech models run on
+a GPU machine as their own server ([`voice_server/`](../voice_server/README.md));
+Settings → Voice mode takes its address and key (the key goes to the Keychain).
+
+* The mic streams the whole time to `/v1/listen`, through `AVAudioEngine` with
+  voice processing on, so the agent's own voice is cancelled out of it. The
+  server decides when a turn starts and ends; the app sends each finished turn
+  as the message, with `voice: true` on `run.start`, which asks the model for
+  short plain speech.
+* The answer's deltas are cut into sentences as they stream (`SpokenSentences`:
+  code blocks and tables skipped, markup removed) and each goes to `/v1/tts`; the
+  audio plays through the same engine.
+* `VoiceTurns` holds the rules, checked headless: speech over the reply stops it
+  and cancels the run; speech within 4 s of a run starting also cancels it (the
+  server split one sentence at a pause), and the words wait for it to end;
+  speech during long quiet work goes to the run as steering.
+
+`agent-checks` covers the rules always, and the sockets against a real server
+when one is named: `VOICE_SERVER_URL=gpu-box.local VOICE_API_KEY_FILE=<(ssh gpu-box cat key) swift run agent-checks`.
+The microphone and the speaker are what no check reaches.
 
 ## Running the checks
 

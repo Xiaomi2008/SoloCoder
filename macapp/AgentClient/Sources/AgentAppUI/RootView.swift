@@ -1911,6 +1911,120 @@ struct PermissionLine: View {
 /// permission mode are the three settings of *this* prompt, and the toolbar put
 /// them 60 points above the field they apply to, in a strip that overflowed into
 /// a chevron.
+/// Voice mode's switch: a mic that is lit while the app listens.
+struct VoiceButton: View {
+    @ObservedObject var voice: VoiceMode
+
+    var body: some View {
+        Button {
+            voice.toggle()
+        } label: {
+            Image(systemName: voice.isOn ? "waveform.circle.fill" : "mic")
+                .font(.system(size: voice.isOn ? 15 : 12, weight: .medium))
+                .foregroundStyle(voice.isOn ? Theme.accent : Theme.muted)
+                .frame(width: 26, height: 26)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("v", modifiers: [.command, .shift])
+        .help(voice.isOn ? "End voice mode (⇧⌘V)" : "Talk to the agent: hands-free, and you can interrupt it (⇧⌘V)")
+        .accessibilityLabel(voice.isOn ? "End voice mode" : "Start voice mode")
+    }
+}
+
+/// While voice mode is on: what it is doing, what it hears, and which language
+/// it listens for. When it stopped on a problem, the problem.
+struct VoiceBar: View {
+    @ObservedObject var voice: VoiceMode
+
+    var body: some View {
+        if voice.isOn {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 8, height: 8)
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize()
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(voice.heard.isEmpty ? Theme.faint : Color.primary)
+                    .lineLimit(2)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Picker("Language", selection: $voice.language) {
+                    ForEach(VoiceLanguage.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("What the speech recogniser listens for: Auto hears English and Chinese, a turn at a time")
+                Button {
+                    voice.stop()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .help("End voice mode")
+                .accessibilityLabel("End voice mode")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Theme.fill, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Voice mode: \(label)")
+        } else if let problem = voice.problem {
+            HStack(spacing: 6) {
+                Image(systemName: "mic.slash")
+                    .font(.caption)
+                    .foregroundStyle(Theme.warning)
+                Text("Voice mode stopped: \(problem)")
+                    .font(.caption)
+                    .foregroundStyle(Theme.warning)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                Button("Dismiss") { voice.problem = nil }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+    }
+
+    private var label: String {
+        switch voice.phase {
+        case .off: return "Off"
+        case .starting: return "Starting…"
+        case .listening: return "Listening"
+        case .hearing: return "Hearing you"
+        case .thinking: return "Thinking"
+        case .speaking: return "Speaking"
+        }
+    }
+
+    private var detail: String {
+        if !voice.heard.isEmpty { return voice.heard }
+        switch voice.phase {
+        case .speaking: return "speak to interrupt"
+        case .listening where !voice.lastSent.isEmpty: return "“\(voice.lastSent)”"
+        case .listening: return "go ahead and talk"
+        default: return voice.lastSent.isEmpty ? "" : "“\(voice.lastSent)”"
+        }
+    }
+
+    private var color: Color {
+        switch voice.phase {
+        case .hearing: return Theme.success
+        case .speaking: return Theme.accent
+        case .thinking: return Theme.warning
+        default: return Theme.faint
+        }
+    }
+}
+
 struct ComposerCard: View {
     @EnvironmentObject var model: AppModel
     // Keep edits inside the composer. A binding to RootView invalidates the
@@ -1970,6 +2084,8 @@ struct ComposerCard: View {
                 PendingSteersBar()
             }
 
+            VoiceBar(voice: model.voice)
+
             TextField(
                 model.canSteer ? "Steer the agent — it reads this at its next step…" : "Ask for something…",
                 text: $draft, axis: .vertical
@@ -2008,6 +2124,7 @@ struct ComposerCard: View {
                 .help("Paste an image from the clipboard")
                 .accessibilityLabel("Paste image from clipboard")
                 .disabled(model.busy && !model.canSteer)
+                VoiceButton(voice: model.voice)
                 if let reason = visibleReason {
                     Text(reason)
                         .font(.caption)

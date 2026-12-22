@@ -209,6 +209,18 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     -->
     <key>NSLocalNetworkUsageDescription</key>
     <string>SoloCoder talks to the model servers you add, including ones on your local network.</string>
+    <!--
+      Voice mode: the mic streams to the speech server and its voice plays back.
+      That connection is the app's own (URLSession WebSockets), so unlike the
+      sidecar's it is under ATS: NSAllowsLocalNetworking lets it speak ws:// to
+      a .local name or an IP address, which is where a speech server runs.
+    -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>In voice mode SoloCoder listens to you and sends what you say to your speech server.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>   <true/>
+    </dict>
 </dict>
 </plist>
 PLIST

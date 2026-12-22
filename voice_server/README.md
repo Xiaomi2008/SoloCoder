@@ -51,6 +51,10 @@ mono PCM. Errors are `{"type": "error", "message": ...}` and leave the socket op
 
 `GET /v1/status` gives both models, devices, sample rates, the voices and the languages.
 
+The Mac app is the client: Settings → Voice mode takes this server's address
+(`host` or `host:8160`) and key, and the composer's mic button starts it. See
+[`macapp/README.md`](../macapp/README.md#voice-mode).
+
 ### `/v1/listen`: continuous listening (what voice mode uses)
 
 The client streams its microphone (16 kHz PCM, echo-cancelled) the whole time voice mode is
