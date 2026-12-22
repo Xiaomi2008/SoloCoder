@@ -1231,7 +1231,7 @@ async def test_voice_runs_answer_for_speech_without_changing_the_saved_prompt(
     started = await client.start_run("hello", workdir, voice=True)
     await collect_events(client)
     sent = harness.providers[-1].calls[0]["system_prompt"]
-    assert "Voice mode" in sent and "No markdown" in sent
+    assert sent.startswith("# Voice mode") and "No markdown" in sent
     loaded = await client.call(Method.SESSION_LOAD, {"session_id": started["session_id"]})
     assert "Voice mode" not in loaded["system_prompt"]
 

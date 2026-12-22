@@ -192,11 +192,14 @@ class AgentRunner:
         system_note: str | None = None,
     ) -> None:
         self.provider = provider
-        #: Added to the system prompt of every request this runner makes and
+        #: Put ahead of the system prompt in every request this runner makes and
         #: never saved with the session: the person reopens the conversation as
-        #: it was, whether this run was spoken or typed. Changing it costs one
-        #: full prompt recompute on a server with a prefix cache, so callers set
-        #: it per mode (voice), not per message.
+        #: it was, whether this run was spoken or typed. Ahead, not after: with
+        #: the voice note after SoloCoder's prompt, Qwen3.8-Flash-Next still
+        #: answered in bullets, bold and code blocks (13-34 markdown marks per
+        #: answer); ahead of it, none in three of three. Changing it costs one
+        #: full prompt recompute on a server with a prefix cache wherever it
+        #: goes, so callers set it per mode (voice), not per message.
         self.system_note = system_note
         #: Sent with every request, so a local server (basalt) runs each turn
         #: in the slot that holds this conversation, not the one whose prompt
@@ -289,7 +292,7 @@ class AgentRunner:
     def _system_prompt(self) -> str:
         if not self.system_note:
             return self.session.system_prompt
-        return f"{self.session.system_prompt}\n\n{self.system_note}".lstrip()
+        return f"{self.system_note}\n\n{self.session.system_prompt}".rstrip()
 
     async def stream(
         self,
