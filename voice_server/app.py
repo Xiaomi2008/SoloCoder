@@ -4,26 +4,32 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
-import json
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route, WebSocketRoute
-from starlette.websockets import WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocket
 
 from .engines import SttEngine, TtsEngine
+from .listen import ListenSession, TurnDetector, Vad
+from .sockets import Outbox, messages
 from .protocol import (MAX_SPEAK_CHARS, STT_SAMPLE_RATE, detect_language, float_to_pcm16, pcm16_to_float,
                        split_language_tags, stt_language, tts_language)
 
 #: WebSocket close code for a missing or wrong API key (policy violation).
 CLOSE_UNAUTHORIZED = 1008
+#: ...and for a route this server was started without.
+CLOSE_UNAVAILABLE = 1011
 
 
-def create_app(stt: SttEngine, tts: TtsEngine, api_key: str | None) -> Starlette:
+def create_app(stt: SttEngine, tts: TtsEngine, api_key: str | None,
+               vad_factory: Callable[[], Vad] | None = None, turn: TurnDetector | None = None) -> Starlette:
+    """`vad_factory` and `turn` enable /v1/listen; without them it refuses connections."""
     def authorized(conn: HTTPConnection) -> bool:
         if not api_key:
             return True
@@ -41,6 +47,7 @@ def create_app(stt: SttEngine, tts: TtsEngine, api_key: str | None) -> Starlette
                     "sample_rate": STT_SAMPLE_RATE, "languages": ["auto", "en", "zh"]},
             "tts": {"model": tts.model, "device": tts.device, "sample_rate": tts.sample_rate,
                     "voices": tts.voices, "languages": ["auto", "en", "zh"]},
+            "listen": {"available": vad_factory is not None and turn is not None},
         })
 
     async def stt_socket(ws: WebSocket) -> None:
@@ -57,63 +64,29 @@ def create_app(stt: SttEngine, tts: TtsEngine, api_key: str | None) -> Starlette
         await ws.accept()
         await TtsSession(ws, tts).run()
 
+    async def listen_socket(ws: WebSocket) -> None:
+        if not authorized(ws):
+            await ws.close(code=CLOSE_UNAUTHORIZED)
+            return
+        if vad_factory is None or turn is None:
+            await ws.close(code=CLOSE_UNAVAILABLE, reason="listening is not enabled on this server")
+            return
+        await ws.accept()
+        await ListenSession(ws, stt, vad_factory, turn).run()
+
     return Starlette(routes=[
         Route("/healthz", healthz),
         Route("/v1/status", status),
         WebSocketRoute("/v1/stt", stt_socket),
         WebSocketRoute("/v1/tts", tts_socket),
+        WebSocketRoute("/v1/listen", listen_socket),
     ])
-
-
-class _Outbox:
-    """Every message a socket sends goes through one task, so worker threads' partials,
-    replies and audio leave in the order they were queued."""
-
-    def __init__(self, ws: WebSocket):
-        self.ws = ws
-        self.queue: asyncio.Queue[Any] = asyncio.Queue()
-        self.task = asyncio.create_task(self._send())
-
-    def put(self, item: dict | bytes) -> None:
-        self.queue.put_nowait(item)
-
-    async def _send(self) -> None:
-        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
-            while True:
-                item = await self.queue.get()
-                if isinstance(item, bytes):
-                    await self.ws.send_bytes(item)
-                else:
-                    await self.ws.send_text(json.dumps(item, ensure_ascii=False))
-
-    async def close(self) -> None:
-        while not self.queue.empty() and not self.task.done():
-            await asyncio.sleep(0.005)
-        self.task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await self.task
-
-
-async def _messages(ws: WebSocket):
-    """Yield ("bytes", data) or ("json", dict) until the client goes; bad JSON yields ("bad", text)."""
-    while True:
-        msg = await ws.receive()
-        if msg["type"] == "websocket.disconnect":
-            return
-        if msg.get("bytes") is not None:
-            yield "bytes", msg["bytes"]
-        elif msg.get("text") is not None:
-            try:
-                data = json.loads(msg["text"])
-                yield ("json", data) if isinstance(data, dict) else ("bad", msg["text"])
-            except json.JSONDecodeError:
-                yield "bad", msg["text"]
 
 
 class SttSession:
     def __init__(self, ws: WebSocket, engine: SttEngine):
         self.ws, self.engine = ws, engine
-        self.out = _Outbox(ws)
+        self.out = Outbox(ws)
         self.stream = None
         self.samples = 0
         self.pinned: str | None = None  # "en" or "zh" when the client chose the language
@@ -121,7 +94,7 @@ class SttSession:
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
         try:
-            async for kind, data in _messages(self.ws):
+            async for kind, data in messages(self.ws):
                 if kind == "bytes":
                     if self.stream is None:
                         self.out.put({"type": "error", "message": "audio before start"})
@@ -183,14 +156,14 @@ class SttSession:
 class TtsSession:
     def __init__(self, ws: WebSocket, engine: TtsEngine):
         self.ws, self.engine = ws, engine
-        self.out = _Outbox(ws)
+        self.out = Outbox(ws)
         self.jobs: asyncio.Queue[dict] = asyncio.Queue()
         self.current: tuple[str, threading.Event] | None = None
 
     async def run(self) -> None:
         worker = asyncio.create_task(self._work())
         try:
-            async for kind, data in _messages(self.ws):
+            async for kind, data in messages(self.ws):
                 if kind != "json":
                     self.out.put({"type": "error", "message": "send JSON messages; audio goes the other way"})
                 elif data.get("type") == "speak":

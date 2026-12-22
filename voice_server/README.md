@@ -6,8 +6,11 @@ and the conversation stay in SoloCoder on the Mac.
 
 | | Model | Where | Measured on TaoPC |
 |---|---|---|---|
-| Speech to text | `nvidia/nemotron-3.5-asr-streaming-0.6b` (English, Chinese and 38 more; language detected per utterance or pinned) | CPU, 8 threads | 320 ms chunks, ~67 ms compute each; final text ~130 ms after the audio ends |
-| Text to speech | `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` via faster-qwen3-tts (CUDA graphs) | one GPU (the RTX 4080) | first audio 55-90 ms, 2.8 GB; 250-470 ms while Basalt generates on the same card |
+| Speech to text | `nvidia/nemotron-3.5-asr-streaming-0.6b` (English, Chinese and 38 more; language detected per utterance or pinned) | the GPU, three shallow copies sharing one set of weights | 320 ms chunks; a turn's text ~30 ms after it ends (130-550 ms on the CPU) |
+| Text to speech | `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` via faster-qwen3-tts (CUDA graphs) | the same GPU (the RTX 4080) | first audio 55-90 ms; 250-470 ms while Basalt generates on the same card |
+| Turn taking | Silero VAD v6 (ONNX, numpy) and pipecat's Smart Turn v3.2 (ONNX) | CPU | VAD 0.1 ms per 32 ms frame; Smart Turn ~35 ms per pause |
+
+Both models together take 4.0 GB of the GPU.
 
 ## Running it
 
@@ -29,8 +32,8 @@ logs to `voice-server.log` there, and starts at boot from a crontab `@reboot` li
 ### Sharing the GPU with Basalt
 
 Basalt fills every card it uses up to its reserve. Its config (`basalt-all-main.json`) sets
-`"peer-reserve-mib": 4000` in `engine`, so the 4080 (Basalt's peer card) keeps room for
-the TTS model whichever of the two starts first. `vram-reserve-mib` is the main card's
+`"peer-reserve-mib": 5000` in `engine`, so the 4080 (Basalt's peer card) keeps room for
+the speech models (4.0 GB) whichever of the two starts first. `vram-reserve-mib` is the main card's
 reserve and is not the one to raise. Giving the 4080 8 GB cost Basalt about 5% decode speed.
 
 Check from another machine (sends a WAV at real-time pace and speaks a sentence):
@@ -47,6 +50,40 @@ without it). JSON messages are text frames; audio is binary frames of 16-bit lit
 mono PCM. Errors are `{"type": "error", "message": ...}` and leave the socket open.
 
 `GET /v1/status` gives both models, devices, sample rates, the voices and the languages.
+
+### `/v1/listen`: continuous listening (what voice mode uses)
+
+The client streams its microphone (16 kHz PCM, echo-cancelled) the whole time voice mode is
+on; the server finds the turns.
+
+| Client sends | Server answers |
+|---|---|
+| `{"type": "start", "language": "auto" \| "en" \| "zh", ...settings}` | `{"type": "ready", "language", "settings"}` |
+| binary audio, continuously | `{"type": "speech_started", "turn"}` once speech has lasted `start_ms`; then `{"type": "partial", "turn", "text"}` as it grows |
+| | `{"type": "final", "turn", "text", "language", "audio_ms", "ended_by", "turn_probability"?, "finalize_ms"}` when the turn is over, or `{"type": "discarded", "turn", "reason"}` for a turn with no words |
+| `{"type": "flush"}` (e.g. a push-to-talk key released) | ends the current turn now: its `final` has `ended_by: "client"` |
+| `{"type": "stop"}` | `{"type": "discarded", "reason": "stopped"}` for a turn in progress, then `{"type": "stopped"}` |
+
+How a turn ends (`ended_by`): after `stop_ms` of silence Smart Turn judges the audio; if it says
+the speaker is done (`turn_probability` >= `turn_threshold`) the turn ends (`smart_turn`), unless
+the words so far stop on a comma or a word like "and", "because" or "然后", in which case it
+waits until `hold_ms` (`smart_turn_held`). Speech resumes the turn; `max_silence_ms` of
+silence ends it regardless (`silence`). Settings, all optional in `start`:
+
+| Setting | Default | |
+|---|---|---|
+| `start_ms` | 160 | speech this long starts a turn |
+| `stop_ms` | 300 | a pause this long asks Smart Turn |
+| `hold_ms` | 900 | the pause needed when the words sound unfinished |
+| `max_silence_ms` | 2000 | ends any turn |
+| `preroll_ms` | 320 | audio from before `speech_started` the transcript still gets |
+| `vad_threshold`, `turn_threshold` | 0.5, 0.5 | |
+
+From the end of speech to `final` is about `stop_ms` + 65 ms. Read speech (LibriSpeech) still
+splits about one sentence in three at long mid-sentence pauses, so a client should treat a new
+`speech_started` that comes before its reply has started playing as the same turn: cancel the
+reply it began and send both texts together. `speech_started` is also the cue to stop playback
+(barge-in); with echo cancellation on, the client may want to wait for the first `partial` too.
 
 ### `/v1/stt`: speech to text, one utterance at a time
 

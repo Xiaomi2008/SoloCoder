@@ -13,8 +13,8 @@ from .protocol import STT_SAMPLE_RATE
 class FakeStream:
     """Reports how much audio it heard; the transcript grows by a word per fed chunk."""
 
-    def __init__(self, language: str, on_text: Callable[[str], None]):
-        self.language, self.on_text = language, on_text
+    def __init__(self, language: str, on_text: Callable[[str], None], suffix: str = ""):
+        self.language, self.on_text, self.suffix = language, on_text, suffix
         self.samples = 0
         self.words: list[str] = []
         self.cancelled = False
@@ -22,7 +22,7 @@ class FakeStream:
     def feed(self, samples: np.ndarray) -> None:
         self.samples += len(samples)
         self.words.append(f"w{len(self.words) + 1}")
-        self.on_text(" ".join(self.words))
+        self.on_text(" ".join(self.words) + self.suffix)
 
     def finish(self) -> str:
         ms = 1000 * self.samples // STT_SAMPLE_RATE
@@ -35,15 +35,46 @@ class FakeStream:
         self.cancelled = True
 
 
+class SilentStream(FakeStream):
+    """Hears audio but no words, as with a cough or a door."""
+
+    def feed(self, samples: np.ndarray) -> None:
+        self.samples += len(samples)
+
+    def finish(self) -> str:
+        return ""
+
+
 class FakeStt:
     model, device, latency_ms = "fake-stt", "cpu", 320
 
-    def __init__(self) -> None:
+    def __init__(self, silent: bool = False, suffix: str = "") -> None:
+        """`suffix` ends every partial, e.g. ", and" for a speaker who sounds unfinished."""
+        self.silent, self.suffix = silent, suffix
         self.streams: list[FakeStream] = []
 
     def open(self, language: str, on_text: Callable[[str], None]) -> FakeStream:
-        self.streams.append(FakeStream(language, on_text))
+        self.streams.append((SilentStream if self.silent else FakeStream)(language, on_text, self.suffix))
         return self.streams[-1]
+
+
+class FakeVad:
+    """Speech is anything louder than a whisper."""
+
+    def __call__(self, frame: np.ndarray) -> float:
+        return 1.0 if float(np.sqrt(np.mean(frame ** 2))) > 0.01 else 0.0
+
+
+class FakeTurn:
+    """Always gives `probability`; records the length of audio it judged."""
+
+    def __init__(self, probability: float = 0.9):
+        self.probability = probability
+        self.judged: list[int] = []
+
+    def complete(self, audio: np.ndarray) -> float:
+        self.judged.append(len(audio))
+        return self.probability
 
 
 class FakeTts:

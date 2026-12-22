@@ -8,7 +8,8 @@ set -euo pipefail
 DIR=$(cd "$(dirname "$0")/../.." && pwd)
 PORT=${VOICE_PORT:-8160}
 KEY=${VOICE_KEY_FILE:-$HOME/.config/xolotl/api-key}
-if pgrep -f "python -m voice_server --port $PORT" >/dev/null; then
+# anchored on the interpreter path, so a shell whose command line mentions the server never matches
+if pgrep -f "^[^ ]*python[^ ]* -m voice_server --port $PORT( |\$)" >/dev/null; then
     echo "voice server already running on port $PORT"; exit 0
 fi
 cd "$DIR"
