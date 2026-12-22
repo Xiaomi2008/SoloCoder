@@ -130,6 +130,13 @@ class ServiceSettings:
     discover_on_start: bool = True
 
 
+def _voice_note() -> str:
+    """How to answer when the reply is spoken (``run.start`` with ``voice``)."""
+    from openagent.prompts import load_prompt
+
+    return load_prompt("voice")
+
+
 @dataclass
 class _Run:
     run_id: str
@@ -665,6 +672,10 @@ class AgentService:
         ):
             raise RpcError(ErrorCode.INVALID_PARAMS, "images must be a list of base64 strings")
 
+        voice = params.get("voice", False)
+        if not isinstance(voice, bool):
+            raise RpcError(ErrorCode.INVALID_PARAMS, "voice must be true or false")
+
         max_turns = params.get("max_turns", self.settings.max_turns)
         if not isinstance(max_turns, int) or max_turns < 1:
             raise RpcError(ErrorCode.INVALID_PARAMS, "max_turns must be a positive integer")
@@ -724,6 +735,7 @@ class AgentService:
                 context_window=ref.caps.context_window or None,
                 max_output_tokens=ref.caps.max_output_tokens or None,
                 session_id=session_id,
+                system_note=_voice_note() if voice else None,
             )
             run = _Run(
                 run_id=run_id,

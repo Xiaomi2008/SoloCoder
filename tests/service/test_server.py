@@ -1219,3 +1219,31 @@ async def test_a_server_that_needs_a_key_is_added_then_unlocked_and_can_move(har
     finally:
         for server in servers:
             server.close()
+
+
+async def test_voice_runs_answer_for_speech_without_changing_the_saved_prompt(
+    harness: Harness, workdir: Path
+):
+    """`voice` adds the spoken-answer note to what the model sees, not to the session:
+    reopening the conversation shows the prompt it was started with."""
+    service = await harness.serve(provider_factory=harness.script([text_turn("hi")]))
+    client = await harness.connect(service)
+    started = await client.start_run("hello", workdir, voice=True)
+    await collect_events(client)
+    sent = harness.providers[-1].calls[0]["system_prompt"]
+    assert "Voice mode" in sent and "No markdown" in sent
+    loaded = await client.call(Method.SESSION_LOAD, {"session_id": started["session_id"]})
+    assert "Voice mode" not in loaded["system_prompt"]
+
+    service.settings.provider_factory = harness.script([text_turn("typed")])
+    await client.start_run("and now typed", workdir, session_id=started["session_id"])
+    await collect_events(client)
+    assert "Voice mode" not in harness.providers[-1].calls[0]["system_prompt"]
+
+
+async def test_voice_must_be_a_boolean(connected: ServiceClient, workdir: Path):
+    with pytest.raises(RpcError) as exc:
+        await connected.call(
+            Method.RUN_START, {"prompt": "go", "working_dir": str(workdir), "voice": "yes"}
+        )
+    assert exc.value.code == ErrorCode.INVALID_PARAMS

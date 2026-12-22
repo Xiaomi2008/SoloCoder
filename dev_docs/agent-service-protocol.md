@@ -69,7 +69,7 @@ forever. A new terminal event type is therefore additive, not breaking.
 | --- | --- | --- |
 | `hello` | `protocol_version`, `client`, `client_version` | handshake above |
 | `ping` | — | `{"pong": true, "server_time": float}` |
-| `run.start` | `prompt` (str), `working_dir` (str, **required**, absolute), `model` (str, optional `provider/model`), `session_id` (optional), `max_turns` (int), `permission_mode` (`allow_all`\|`allow_readonly`\|`ask`), `images` ([base64], optional), `reasoning_effort` (`none`\|`minimal`\|`low`\|`medium`\|`high`\|`xhigh`\|`max`, optional) | `{"run_id": …, "session_id": …, "model": "provider/model"}` |
+| `run.start` | `prompt` (str), `working_dir` (str, **required**, absolute), `model` (str, optional `provider/model`), `session_id` (optional), `max_turns` (int), `permission_mode` (`allow_all`\|`allow_readonly`\|`ask`), `images` ([base64], optional), `reasoning_effort` (`none`\|`minimal`\|`low`\|`medium`\|`high`\|`xhigh`\|`max`, optional), `voice` (bool, optional: the reply will be spoken) | `{"run_id": …, "session_id": …, "model": "provider/model"}` |
 | `run.cancel` | `run_id` | `{"cancelled": true}` (the `run_cancelled` event follows on the stream) |
 | `run.steer` | `run_id`, `text`, `images` (optional) | `{"run_id":…, "accepted": bool, "steer_id": str\|null}` — queues a message for the running agent's next turn (after the tool call in progress); `steering_delivered` follows when it goes in. `accepted: false` once the run has decided to end: start a run with the message instead |
 | `run.permission_mode` | `run_id`, `permission_mode` | `{"run_id": …, "permission_mode": str}` — changes the live run’s gate and file-tool scope |
@@ -182,6 +182,13 @@ Ordering guarantees the UI is written against:
    value outside the model's `caps.reasoning_efforts` when that list is
    non-empty (the error data carries `supported`). An empty list means the
    server did not say; a client then offers its generic levels.
+8. `voice: true` on `run.start` tells the model its reply is read aloud: plain
+   sentences, short, no markdown or code read out, the language the person
+   spoke. It is per-run and is not saved with the session, so a conversation
+   can go back and forth between voice and typing. On a server with a prefix
+   cache the first run after switching recomputes the prompt once (about 2 s
+   for 10K tokens on Basalt), so a client keeps it set for a whole voice
+   session rather than toggling it per message.
 
 8. `browser_frame` (`run_id`, `data` base64 JPEG, `url`, `title`, `width`,
    `height`) is the agent's browser, live, on a service started with

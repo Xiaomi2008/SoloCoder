@@ -189,8 +189,15 @@ class AgentRunner:
         vision: bool = True,
         video: bool = False,
         session_id: str | None = None,
+        system_note: str | None = None,
     ) -> None:
         self.provider = provider
+        #: Added to the system prompt of every request this runner makes and
+        #: never saved with the session: the person reopens the conversation as
+        #: it was, whether this run was spoken or typed. Changing it costs one
+        #: full prompt recompute on a server with a prefix cache, so callers set
+        #: it per mode (voice), not per message.
+        self.system_note = system_note
         #: Sent with every request, so a local server (basalt) runs each turn
         #: in the slot that holds this conversation, not the one whose prompt
         #: looks closest. None: the server matches by prompt alone.
@@ -279,6 +286,11 @@ class AgentRunner:
                 raise RuntimeError(event.reason)
         raise RuntimeError("Run ended without a terminal event")
 
+    def _system_prompt(self) -> str:
+        if not self.system_note:
+            return self.session.system_prompt
+        return f"{self.session.system_prompt}\n\n{self.system_note}".lstrip()
+
     async def stream(
         self,
         prompt: str | None = None,
@@ -301,7 +313,7 @@ class AgentRunner:
         # the history; ~40 tool schemas are several thousand tokens. They are
         # counted once here, so the compaction point and the usage the client
         # shows both describe the whole request.
-        overhead = _fixed_overhead(self.session.system_prompt, tool_defs)
+        overhead = _fixed_overhead(self._system_prompt(), tool_defs)
         budget = history_budget(self.context_window, self.max_output_tokens)
         # Estimates are in GPT-4o tokens and the window is in the server's;
         # the budget is converted with the scale the server's counts taught,
@@ -402,7 +414,7 @@ class AgentRunner:
                 async for chunk in self.provider.stream(
                     messages=self.session.messages,
                     tools=tool_defs,
-                    system_prompt=self.session.system_prompt,
+                    system_prompt=self._system_prompt(),
                     **turn_kwargs,
                 ):
                     if isinstance(chunk, ProviderReasoningDelta):

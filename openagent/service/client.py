@@ -150,6 +150,7 @@ class ServiceClient:
         permission_mode: str = "ask",
         images: list[str] | None = None,
         reasoning_effort: str | None = None,
+        voice: bool = False,
     ) -> dict[str, Any]:
         """Start a run and return ``{run_id, session_id, model, working_dir}``.
 
@@ -172,6 +173,8 @@ class ServiceClient:
             params["images"] = images
         if reasoning_effort:
             params["reasoning_effort"] = reasoning_effort
+        if voice:
+            params["voice"] = True
         return await self.call(Method.RUN_START, params)
 
     async def cancel(self, run_id: str) -> dict[str, Any]:
