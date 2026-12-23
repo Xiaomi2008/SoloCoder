@@ -21,7 +21,11 @@ def main() -> None:
     ap.add_argument("--stt-lookahead", type=int, default=3, help="right-context frames: 0, 3, 6 or 13 (80 ms each)")
     ap.add_argument("--tts-model", default="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
     ap.add_argument("--tts-device", default="cuda")
-    ap.add_argument("--tts-chunk-size", type=int, default=2, help="codec steps per audio chunk (83 ms each)")
+    ap.add_argument("--tts-chunk-size", type=int, default=4, help="codec steps per audio chunk (83 ms each)")
+    ap.add_argument("--tts-temperature", type=float, default=0.6,
+                    help="lower is steadier from one piece of a reply to the next (the library's own is 0.9)")
+    ap.add_argument("--tts-style", default=None,
+                    help="how to speak, an instruction to the model; '' for none (default: calm and conversational)")
     a = ap.parse_args()
 
     api_key = None
@@ -33,9 +37,10 @@ def main() -> None:
         stt, tts, vad_factory, turn = FakeStt(), FakeTts(chunk_delay=0.05), FakeVad, FakeTurn()
     else:
         from .stt import NemotronStt
-        from .tts import QwenTts
+        from .tts import DEFAULT_STYLE, QwenTts
         t = time.perf_counter()
-        tts = QwenTts(a.tts_model, a.tts_device, a.tts_chunk_size)
+        tts = QwenTts(a.tts_model, a.tts_device, a.tts_chunk_size, a.tts_temperature,
+                      DEFAULT_STYLE if a.tts_style is None else a.tts_style)
         print(f"[voice] tts {a.tts_model} on {a.tts_device}: {len(tts.voices)} voices, "
               f"{tts.sample_rate} Hz, ready in {time.perf_counter() - t:.1f}s", flush=True)
         t = time.perf_counter()

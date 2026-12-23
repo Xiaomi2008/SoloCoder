@@ -64,6 +64,13 @@ public final class VoiceMode: ObservableObject {
     private var currentRate = 24_000.0
     /// Jobs sent and not yet ended.
     private var openJobs = Set<Int>()
+    /// Sentences of the reply not yet sent to be spoken: they go together, as
+    /// one piece, when the speech queued runs low (`SpeechPieces`).
+    private var pending: [String] = []
+    private var pendingCheck: Task<Void, Never>?
+    /// The next piece is sent when less than this is left to hear: time
+    /// enough for the server's first audio even while Basalt is busy.
+    private static let lowWater: TimeInterval = 1.5
 
     public init() {}
 
@@ -92,6 +99,7 @@ public final class VoiceMode: ObservableObject {
         audio = nil
         echoCancelling = true
         openJobs = []
+        dropPending()
         turns = VoiceTurns()
     }
 
@@ -215,10 +223,12 @@ public final class VoiceMode: ObservableObject {
                 currentRate = Double(json["sample_rate"]?.intValue ?? 24_000)
             case "end", "cancelled":
                 openJobs.remove(id)
+                sendPieceIfDue()
                 if openJobs.isEmpty, audio?.isPlaying != true { playbackIdle() }
             case "error":
                 openJobs.remove(id)
                 problem = json["message"]?.stringValue
+                sendPieceIfDue()
                 if openJobs.isEmpty, audio?.isPlaying != true { playbackIdle() }
             default:
                 break
@@ -227,16 +237,42 @@ public final class VoiceMode: ObservableObject {
     }
 
     private func speak(_ sentence: String) {
-        guard let speech else { return }
-        let id = nextJob
-        nextJob += 1
-        openJobs.insert(id)
-        speech.send(["type": "speak", "id": String(id), "text": sentence, "voice": voice])
+        pending.append(sentence)
+        sendPieceIfDue()
+    }
+
+    /// One piece at a time, and only once what is queued runs low: while the
+    /// first sentence plays, the ones written meanwhile gather into the next.
+    private func sendPieceIfDue() {
+        guard let speech, !pending.isEmpty else { return }
+        if openJobs.isEmpty, (audio?.secondsQueued ?? 0) < Self.lowWater,
+           let piece = SpeechPieces.take(&pending) {
+            let id = nextJob
+            nextJob += 1
+            openJobs.insert(id)
+            speech.send(["type": "speak", "id": String(id), "text": piece, "voice": voice])
+        }
+        // Playback drains with no event to say so: look again shortly.
+        if !pending.isEmpty, pendingCheck == nil {
+            pendingCheck = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard let self, !Task.isCancelled else { return }
+                self.pendingCheck = nil
+                self.sendPieceIfDue()
+            }
+        }
+    }
+
+    private func dropPending() {
+        pending = []
+        pendingCheck?.cancel()
+        pendingCheck = nil
     }
 
     private func stopSpeaking() {
         liveFrom = nextJob
         openJobs = []
+        dropPending()
         speech?.send(["type": "cancel"])
         audio?.stopPlayback()
     }
@@ -251,7 +287,7 @@ public final class VoiceMode: ObservableObject {
     }
 
     private func playbackIdle() {
-        guard openJobs.isEmpty else { return }
+        guard openJobs.isEmpty, pending.isEmpty else { return }
         turns.playbackFinished()
         refreshPhase()
     }

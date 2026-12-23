@@ -5,7 +5,29 @@ import Foundation
 /// Voice mode's rules: what is said of an answer, and who talks when.
 func voiceChecks(_ checks: Checks) {
     spokenSentenceChecks(checks)
+    speechPieceChecks(checks)
     voiceTurnChecks(checks)
+}
+
+private func speechPieceChecks(_ checks: Checks) {
+    var queue = ["I found it.", "The config pointed at the old address.", "I fixed it."]
+    checks.equal(SpeechPieces.take(&queue), "I found it. The config pointed at the old address. I fixed it.",
+                 "the sentences waiting go as one piece")
+    checks.equal(queue, [], "and leave the queue")
+    checks.equal(SpeechPieces.take(&queue), nil, "nothing waiting, no piece")
+
+    queue = ["测试都通过了。", "我改了 server.py。", "Want me to commit?"]
+    checks.equal(SpeechPieces.take(&queue), "测试都通过了。我改了 server.py。",
+                 "Chinese runs on without a space, and a file name does not make it English")
+    checks.equal(queue, ["Want me to commit?"], "a change of language starts the next piece")
+
+    queue = ["One two three.", "Four five six.", "Seven."]
+    checks.equal(SpeechPieces.take(&queue, maxChars: 30), "One two three. Four five six.", "a piece stops at its size")
+    queue = [String(repeating: "a", count: 50)]
+    checks.equal(SpeechPieces.take(&queue, maxChars: 30)?.count, 50, "a sentence longer than that still goes whole")
+
+    checks.equal(SpeechPieces.language(of: "Run the tests."), "en", "English")
+    checks.equal(SpeechPieces.language(of: "跑一下 tests"), "zh", "Chinese with an English word")
 }
 
 private func spoken(_ deltas: [String]) -> [String] {

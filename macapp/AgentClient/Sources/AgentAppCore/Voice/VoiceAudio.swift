@@ -29,8 +29,9 @@ public final class VoiceAudio: @unchecked Sendable {
     private var converter: AVAudioConverter?
 
     private let lock = NSLock()
-    /// Buffers scheduled and not yet played.
+    /// Buffers scheduled and not yet played, and how long they last.
     private var queued = 0
+    private var queuedSeconds: TimeInterval = 0
     /// Bumped by `stopPlayback`, so buffers it threw away do not count as played.
     private var generation = 0
     /// Without echo cancellation the mic is silenced until then: the room
@@ -196,12 +197,14 @@ public final class VoiceAudio: @unchecked Sendable {
             let samples = raw.bindMemory(to: Int16.self)
             for i in 0..<frames { channel[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         }
+        let seconds = Double(frames) / playFormat.sampleRate
         let mine: Int = lock.withLock {
             queued += 1
+            queuedSeconds += seconds
             return generation
         }
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            self?.played(generation: mine)
+            self?.played(generation: mine, seconds: seconds)
         }
         if engine.isRunning, !player.isPlaying { player.play() }
     }
@@ -212,6 +215,7 @@ public final class VoiceAudio: @unchecked Sendable {
             generation += 1
             if queued > 0 { quietUntil = Date().addingTimeInterval(Self.echoTail) }
             queued = 0
+            queuedSeconds = 0
         }
         player.stop()
         // Starting a player on a stopped engine raises; it is started with the engine.
@@ -220,10 +224,14 @@ public final class VoiceAudio: @unchecked Sendable {
 
     public var isPlaying: Bool { lock.withLock { queued > 0 } }
 
-    private func played(generation mine: Int) {
+    /// How much of the speech queued is still to be heard.
+    public var secondsQueued: TimeInterval { lock.withLock { queuedSeconds } }
+
+    private func played(generation mine: Int, seconds: TimeInterval) {
         let idle: Bool = lock.withLock {
             guard mine == generation else { return false }
             queued = max(0, queued - 1)
+            queuedSeconds = queued == 0 ? 0 : max(0, queuedSeconds - seconds)
             if queued == 0 { quietUntil = Date().addingTimeInterval(Self.echoTail) }
             return queued == 0
         }

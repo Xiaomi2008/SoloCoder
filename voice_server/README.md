@@ -8,6 +8,12 @@ and the conversation stay in SoloCoder on the Mac.
 |---|---|---|---|
 | Speech to text | `nvidia/nemotron-3.5-asr-streaming-0.6b` (English, Chinese and 38 more; language detected per utterance or pinned) | the GPU, three shallow copies sharing one set of weights | 320 ms chunks; a turn's text ~30 ms after it ends (130-550 ms on the CPU) |
 | Text to speech | `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` via faster-qwen3-tts (CUDA graphs) | the same GPU (the RTX 4080) | first audio 55-90 ms; 250-470 ms while Basalt generates on the same card |
+
+Speech is made at temperature 0.6 with a style instruction ("calm, warm, natural
+conversational tone"), in chunks of 4 codec steps (333 ms). At the library's 0.9 and
+with no style, every sentence of a reply came out in a tone of its own; the Mac app
+also sends a reply in a few large pieces, not a sentence at a time. Change them with
+`--tts-temperature`, `--tts-style` (`''` for none) and `--tts-chunk-size`.
 | Turn taking | Silero VAD v6 (ONNX, numpy) and pipecat's Smart Turn v3.2 (ONNX) | CPU | VAD 0.1 ms per 32 ms frame; Smart Turn ~35 ms per pause |
 
 Both models together take 4.0 GB of the GPU.
