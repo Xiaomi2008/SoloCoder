@@ -1,5 +1,8 @@
 @preconcurrency import AVFoundation
+import CoreAudio
 import Foundation
+import ObjCExceptions
+import os
 
 /// The microphone and the speaker, for voice mode.
 ///
@@ -11,11 +14,11 @@ import Foundation
 ///
 /// Voice processing does not start with every pair of devices (an iPhone's
 /// mic through Continuity with a display's speakers, for one: error -10875).
-/// Then the engine starts without it, `echoCancelling` is false, and the mic
-/// sends silence while the reply plays and for a moment after, so the agent
-/// does not hear itself; talking over it does nothing then, the voice bar's
-/// stop button stops it. `muteWhileSpeaking` false keeps the mic open anyway,
-/// for headphones or a close mic.
+/// Then the engine starts without it, `echoCancelling` is false, and the app's
+/// own `EchoCanceller` takes over, fed with what the mixer plays. It needs a few
+/// seconds of the first reply to learn the room; until then the mic sends silence
+/// while the reply plays, and the voice bar's stop button stops it.
+/// `muteWhileSpeaking` false keeps the mic open anyway, for headphones or a close mic.
 ///
 /// The mic is delivered as 16 kHz mono 16-bit PCM, what `/v1/listen` takes; the
 /// speech comes in as 24 kHz PCM from `/v1/tts`.
@@ -34,10 +37,13 @@ public final class VoiceAudio: @unchecked Sendable {
     private var queuedSeconds: TimeInterval = 0
     /// Bumped by `stopPlayback`, so buffers it threw away do not count as played.
     private var generation = 0
-    /// Without echo cancellation the mic is silenced until then: the room
-    /// still rings for a moment after the last sample plays.
-    private var quietUntil = Date.distantPast
-    private static let echoTail: TimeInterval = 0.4
+
+    /// The app's own echo cancellation, when Apple's would not start.
+    private var canceller: EchoCanceller?
+    private let cancellerLock = NSLock()
+    private var referenceConverter: AVAudioConverter?
+    private let referenceFormat = AVAudioFormat(standardFormatWithSampleRate: EchoCanceller.rate, channels: 1)!
+    private static let log = Logger(subsystem: "dev.solocoder.app", category: "voice")
 
     /// Apple's echo cancellation is on. False when it would not start with
     /// these devices, and voice mode went on without it.
@@ -49,11 +55,28 @@ public final class VoiceAudio: @unchecked Sendable {
     /// Without echo cancellation, silence the mic while the reply plays.
     public var muteWhileSpeaking: Bool {
         get { lock.withLock { _muteWhileSpeaking } }
-        set { lock.withLock { _muteWhileSpeaking = newValue } }
+        set {
+            lock.withLock { _muteWhileSpeaking = newValue }
+            cancellerLock.withLock { canceller?.alwaysOpen = !newValue }
+        }
     }
 
     /// Mic audio, on the audio thread.
     public var onMic: (@Sendable (Data) -> Void)?
+    /// The app's own echo cancellation learned the room, or has to learn it
+    /// again; on the audio thread.
+    public var onEchoState: (@Sendable (EchoCanceller.State) -> Void)?
+    /// The app's own cancellation has the neural model, and can be trusted more.
+    public var hasEchoModel: Bool { cancellerLock.withLock { canceller?.hasRemover ?? false } }
+    /// How long the person has been quiet during the reply, by the model.
+    public var quietFor: TimeInterval { cancellerLock.withLock { canceller?.quietFor ?? 0 } }
+    /// What is heard during the reply is too loud to be what the model leaves of it.
+    public var clearlyPerson: Bool {
+        cancellerLock.withLock { canceller.map { $0.hasRemover && $0.voicePeak > -35 } ?? false }
+    }
+    /// The test recording asked for in the settings began or ended.
+    public var onTestRecording: (@Sendable (Bool) -> Void)?
+    private var recording: VoiceTestRecording?
     /// Every scheduled buffer has been heard; on the audio thread.
     public var onPlaybackIdle: (@Sendable () -> Void)?
     /// The engine stopped and could not be started again (the device went away).
@@ -73,20 +96,53 @@ public final class VoiceAudio: @unchecked Sendable {
         }
     }
 
+    /// AVFoundation raises an Objective-C exception where it finds no usable
+    /// device, and an iPhone's mic comes and goes. Swift does not survive one: the
+    /// app crashes a moment later, somewhere else. So it becomes an error here.
+    public static func catching(_ body: () throws -> Void) throws {
+        var thrown: Error?
+        let exception = SCCatchException {
+            do { try body() } catch { thrown = error }
+        }
+        if let exception {
+            log.error("audio exception: \(exception.reason ?? exception.name.rawValue, privacy: .public)")
+            throw hasMicrophone ? VoiceAudioError.device(exception.reason ?? "unknown error") : VoiceAudioError.noMicrophone
+        }
+        if let thrown { throw thrown }
+    }
+
+    /// The system has an input device. A Mac mini has none of its own.
+    public static var hasMicrophone: Bool {
+        var device = AudioDeviceID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device)
+        return status == noErr && device != kAudioObjectUnknown
+    }
+
     public func start() throws {
+        guard Self.hasMicrophone else { throw VoiceAudioError.noMicrophone }
         do {
-            try startEngine(voiceProcessing: true)
+            try Self.catching { try self.startEngine(voiceProcessing: true) }
             echoCancelling = true
             echoCancellingProblem = nil
+            cancellerLock.withLock { canceller = nil }
         } catch {
             // A new engine: the failed one can keep half of the voice
             // processing set up.
             tearDown()
             engine = AVAudioEngine()
             player = AVAudioPlayerNode()
-            try startEngine(voiceProcessing: false)
+            let canceller = EchoCanceller(remover: LocalVQE())
+            canceller.alwaysOpen = !muteWhileSpeaking
+            cancellerLock.withLock { self.canceller = canceller }
+            recording = VoiceTestRecording.ifRequested()
+            recording?.onChange = onTestRecording
+            try Self.catching { try self.startEngine(voiceProcessing: false) }
             echoCancelling = false
             echoCancellingProblem = error.localizedDescription
+            Self.log.notice("voice processing did not start (\(error.localizedDescription, privacy: .public)); using the app's echo cancellation, \(canceller.hasRemover ? "with" : "without", privacy: .public) the model")
         }
     }
 
@@ -105,14 +161,24 @@ public final class VoiceAudio: @unchecked Sendable {
         // With voice processing on, the input can have several channels; the
         // first is the processed one.
         let inFormat = input.outputFormat(forBus: 0)
-        guard inFormat.sampleRate > 0, let converter = AVAudioConverter(from: inFormat, to: micFormat) else {
+        let hardware = input.inputFormat(forBus: 0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0,
+              inFormat.sampleRate > 0, inFormat.channelCount > 0, let converter = AVAudioConverter(from: inFormat, to: micFormat) else {
             throw VoiceAudioError.noMicrophone
         }
         if inFormat.channelCount > 1 { converter.channelMap = [0] }
         self.converter = converter
         let ratio = Self.micRate / inFormat.sampleRate
-        input.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { [weak self] buffer, _ in
-            self?.deliver(buffer, ratio: ratio)
+        input.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { [weak self] buffer, when in
+            self?.deliver(buffer, ratio: ratio, at: Self.seconds(when))
+        }
+        if !voiceProcessing {
+            // The mixer says 44.1 kHz until the engine runs, then takes the
+            // device's rate: only the buffers themselves say what they hold.
+            referenceConverter = nil
+            engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, when in
+                self?.played(buffer, at: Self.seconds(when))
+            }
         }
         engine.prepare()
         try engine.start()
@@ -129,11 +195,17 @@ public final class VoiceAudio: @unchecked Sendable {
     private func restartAfterDeviceChange() {
         guard !engine.isRunning else { return }
         stopPlayback()
+        cancellerLock.withLock { canceller?.reset() }
+        onEchoState?(cancellerLock.withLock { canceller?.state } ?? .learning)
         do {
-            try engine.start()
-            player.play()
+            guard Self.hasMicrophone else { throw VoiceAudioError.noMicrophone }
+            try Self.catching {
+                try engine.start()
+                player.play()
+            }
         } catch {
-            onFailure?("the audio device changed and could not be reopened: \(error.localizedDescription)")
+            onFailure?((error as? VoiceAudioError)?.description
+                ?? "the audio device changed and could not be reopened: \(error.localizedDescription)")
         }
     }
 
@@ -142,10 +214,13 @@ public final class VoiceAudio: @unchecked Sendable {
         configurationObserver = nil
         stopPlayback()
         tearDown()
+        recording?.stop()
+        recording = nil
     }
 
     private func tearDown() {
         engine.inputNode.removeTap(onBus: 0)
+        engine.mainMixerNode.removeTap(onBus: 0)
         player.stop()
         engine.stop()
         // Off again, so the next start sets it up from a clean engine and other
@@ -156,10 +231,15 @@ public final class VoiceAudio: @unchecked Sendable {
         if engine.attachedNodes.contains(player) { engine.detach(player) }
     }
 
-    private func deliver(_ buffer: AVAudioPCMBuffer, ratio: Double) {
-        guard let converter else { return }
+    /// When a tap's first sample was heard, or will be: both taps on one clock.
+    private static func seconds(_ time: AVAudioTime) -> TimeInterval? {
+        time.isHostTimeValid ? AVAudioTime.seconds(forHostTime: time.hostTime) : nil
+    }
+
+    private static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter,
+                                to format: AVAudioFormat, ratio: Double) -> AVAudioPCMBuffer? {
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
-        guard let out = AVAudioPCMBuffer(pcmFormat: micFormat, frameCapacity: capacity) else { return }
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
         var given = false
         var error: NSError?
         // `.noDataNow` rather than `.endOfStream` after the one buffer: the
@@ -174,14 +254,52 @@ public final class VoiceAudio: @unchecked Sendable {
             status.pointee = .haveData
             return buffer
         }
-        guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData else { return }
-        let count = Int(out.frameLength) * 2
-        if !echoCancelling, lock.withLock({ _muteWhileSpeaking && (queued > 0 || Date() < quietUntil) }) {
-            // Silence rather than nothing: the server's clock keeps running.
-            onMic?(Data(count: count))
+        return error == nil && out.frameLength > 0 ? out : nil
+    }
+
+    private func deliver(_ buffer: AVAudioPCMBuffer, ratio: Double, at time: TimeInterval?) {
+        guard let converter, let out = Self.convert(buffer, with: converter, to: micFormat, ratio: ratio),
+              let samples = out.int16ChannelData?[0] else { return }
+        let count = Int(out.frameLength)
+        let playing = isPlaying
+        recording?.heard((0..<count).map { Float(samples[$0]) / 32768 }, at: time)
+        cancellerLock.lock()
+        guard let canceller else {
+            cancellerLock.unlock()
+            onMic?(Data(bytes: samples, count: count * 2))
             return
         }
-        onMic?(Data(bytes: samples[0], count: count))
+        let before = canceller.state
+        let heard = (0..<count).map { Float(samples[$0]) / 32768 }
+        let clean = canceller.microphone(heard, at: time, playing: playing)
+        let state = canceller.state, delay = canceller.delay ?? 0, reduction = canceller.reduction
+        let notes = canceller.notes
+        canceller.notes = []
+        cancellerLock.unlock()
+        for note in notes { Self.log.notice("echo: \(note, privacy: .public)") }
+        if state != before {
+            Self.log.notice("echo: \(String(describing: state), privacy: .public), delay \(Int(delay * 1000)) ms, \(Int(reduction)) dB quieter")
+            onEchoState?(state)
+        }
+        guard !clean.isEmpty else { return }
+        let pcm = clean.map { Int16(max(-1, min(1, $0)) * 32767).littleEndian }
+        onMic?(pcm.withUnsafeBytes { Data($0) })
+    }
+
+    /// What the speaker is given, for the canceller to look for in the mic.
+    private func played(_ buffer: AVAudioPCMBuffer, at time: TimeInterval?) {
+        if referenceConverter?.inputFormat != buffer.format {
+            referenceConverter = AVAudioConverter(from: buffer.format, to: referenceFormat)
+            if buffer.format.channelCount > 1 { referenceConverter?.channelMap = [0] }
+            Self.log.notice("reference: \(buffer.format.sampleRate) Hz, \(buffer.format.channelCount) channels")
+        }
+        guard let referenceConverter,
+              let out = Self.convert(buffer, with: referenceConverter, to: referenceFormat,
+                                     ratio: EchoCanceller.rate / buffer.format.sampleRate),
+              let samples = out.floatChannelData?[0] else { return }
+        let sound = Array(UnsafeBufferPointer(start: samples, count: Int(out.frameLength)))
+        recording?.played(sound, at: time)
+        cancellerLock.withLock { canceller?.reference(sound, at: time) }
     }
 
     // MARK: playback
@@ -209,11 +327,14 @@ public final class VoiceAudio: @unchecked Sendable {
         if engine.isRunning, !player.isPlaying { player.play() }
     }
 
+    /// Quieter while the person may be talking, before their words say so.
+    public func duck(_ on: Bool) { player.volume = on ? 0.2 : 1 }
+
     /// Stop talking now: everything queued is dropped.
     public func stopPlayback() {
+        duck(false)
         lock.withLock {
             generation += 1
-            if queued > 0 { quietUntil = Date().addingTimeInterval(Self.echoTail) }
             queued = 0
             queuedSeconds = 0
         }
@@ -232,7 +353,6 @@ public final class VoiceAudio: @unchecked Sendable {
             guard mine == generation else { return false }
             queued = max(0, queued - 1)
             queuedSeconds = queued == 0 ? 0 : max(0, queuedSeconds - seconds)
-            if queued == 0 { quietUntil = Date().addingTimeInterval(Self.echoTail) }
             return queued == 0
         }
         if idle { onPlaybackIdle?() }
@@ -250,11 +370,13 @@ public final class VoiceAudio: @unchecked Sendable {
 public enum VoiceAudioError: Error, CustomStringConvertible {
     case noMicrophone
     case microphoneDenied
+    case device(String)
 
     public var description: String {
         switch self {
-        case .noMicrophone: return "no microphone to listen with"
+        case .noMicrophone: return "no microphone found. If you use your iPhone's, bring it near, locked, and try again"
         case .microphoneDenied: return "SoloCoder may not use the microphone: allow it in System Settings → Privacy & Security → Microphone"
+        case .device(let why): return "the microphone or speaker would not start: \(why)"
         }
     }
 }

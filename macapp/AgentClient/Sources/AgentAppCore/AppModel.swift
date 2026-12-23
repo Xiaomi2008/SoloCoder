@@ -309,6 +309,7 @@ public final class AppModel: ObservableObject {
         browserRemembersSignIns = stored.bool(forKey: Self.browserProfileKey)
         browserUsesChrome = stored.bool(forKey: Self.browserChromeKey)
         voice.send = { [weak self] text in _ = self?.send(text) }
+        voice.conversation = { [weak self] in self.map { VoiceContext.text($0.transcript) } ?? "" }
         voice.cancelRun = { [weak self] in self?.cancel() }
     }
 

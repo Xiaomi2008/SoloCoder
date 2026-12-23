@@ -17,6 +17,9 @@ import Foundation
 /// * **Long work.** Speech while the agent has been working quietly for longer
 ///   does not cancel it: the finished words go to the run as steering, which the
 ///   agent reads at its next step.
+/// * **Its own voice.** Without Apple's echo cancellation some of the reply can
+///   still be taken for speech (`cautious`). Then sound alone interrupts nothing:
+///   it takes words, and words other than the ones being spoken.
 public struct VoiceTurns: Sendable {
     public enum Action: Equatable, Sendable {
         /// Stop playback and drop every sentence queued for speech.
@@ -31,6 +34,20 @@ public struct VoiceTurns: Sendable {
 
     /// Speech this soon after a run began cancels it even when nothing has been said yet.
     public var splitWindow: TimeInterval = 4
+
+    /// The mic may still hear the reply: check the words before believing it.
+    public var cautious = false
+    /// Little of the reply gets through: only its own words are refused, and
+    /// short ones are believed.
+    public var trusting = false
+    /// What was heard was far louder than the echo model ever leaves of the reply:
+    /// it is the person, whatever the words. Someone asking for "another story"
+    /// uses the story's own words.
+    public var sure = false
+    /// Speech began during the reply, or just after it, and may be its echo.
+    public private(set) var unconfirmed = false
+    private var said = ""
+    private var spokeUntil = Date.distantPast
 
     public private(set) var speaking = false
     public private(set) var runActive = false
@@ -48,6 +65,22 @@ public struct VoiceTurns: Sendable {
     // MARK: the person
 
     public mutating func speechStarted(at now: Date) -> [Action] {
+        if cautious, speaking || now.timeIntervalSince(spokeUntil) < 1.5 {
+            unconfirmed = true
+            return []
+        }
+        return interrupted(at: now)
+    }
+
+    /// The words so far of a turn.
+    public mutating func heardSoFar(_ text: String, at now: Date) -> [Action] {
+        guard unconfirmed, isPerson(text, finished: false) else { return [] }
+        return interrupted(at: now)
+    }
+
+    /// The person is talking, or pressed stop.
+    public mutating func interrupted(at now: Date) -> [Action] {
+        unconfirmed = false
         hearing = true
         var actions: [Action] = []
         let wasSpeaking = speaking
@@ -64,7 +97,12 @@ public struct VoiceTurns: Sendable {
         return actions
     }
 
-    public mutating func turnEnded(_ text: String) -> [Action] {
+    public mutating func turnEnded(_ text: String, at now: Date = Date()) -> [Action] {
+        if unconfirmed {
+            unconfirmed = false
+            guard isPerson(text, finished: true) else { return [] }
+            return interrupted(at: now) + turnEnded(text, at: now)
+        }
         hearing = false
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return [] }
@@ -75,8 +113,14 @@ public struct VoiceTurns: Sendable {
         return [.send(text)]
     }
 
+    private func isPerson(_ text: String, finished: Bool) -> Bool {
+        if trusting, sure { return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return OwnVoice.isPerson(text, said: said, finished: finished, trusting: trusting)
+    }
+
     /// A turn with no words (a cough, a door): nothing to send.
     public mutating func turnDiscarded() {
+        unconfirmed = false
         hearing = false
     }
 
@@ -116,12 +160,14 @@ public struct VoiceTurns: Sendable {
     }
 
     /// Everything queued has been played.
-    public mutating func playbackFinished() {
+    public mutating func playbackFinished(at now: Date = Date()) {
+        if speaking { spokeUntil = now }
         speaking = false
     }
 
     private mutating func say(_ list: [String]) -> [Action] {
         if !list.isEmpty { speaking = true }
+        said = String((said + " " + list.joined(separator: " ")).suffix(1_500))
         return list.map(Action.speak)
     }
 }

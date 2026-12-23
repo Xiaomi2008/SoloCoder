@@ -33,6 +33,11 @@ AgentClient/
       VoiceTurns.swift            who talks when: barge-in, split turns, steering
       VoiceServer.swift           the speech server's sockets, address and key
       VoiceAudio.swift            mic and speaker, with echo cancellation
+      EchoCanceller.swift         the app's own, for when Apple's will not start
+      LocalVQE.swift              the model that does it
+      OwnVoice.swift              the reply's words, told from the person's
+      VoiceContext.swift          the conversation, for the recogniser
+      VoiceTestRecording.swift    40 s of a real room, on request
       VoiceMode.swift             wires them to the run on screen
   Sources/AgentAppUI/             the views, as a library
     RootView.swift                chat, tool rows, permission sheet, pickers,
@@ -65,6 +70,22 @@ Settings → Voice mode takes its address and key (the key goes to the Keychain)
   server decides when a turn starts and ends; the app sends each finished turn
   as the message, with `voice: true` on `run.start`, which asks the model for
   short plain speech.
+* Voice processing does not start with every pair of devices (an iPhone mic with
+  a TV's speakers fails with -10875). Then [LocalVQE](https://github.com/localai-org/LocalVQE)
+  takes the reply out of the mic: a 19 MB model, on the CPU, given what the mixer
+  plays. `scripts/build_app.sh` builds it into the app (it needs cmake). During a
+  reply the mic is silent unless a voice is left after that. Where it is missing,
+  as under `swift run`, `EchoCanceller`'s own adaptive filter does a poorer job and
+  needs about ten seconds of the first reply to learn the room.
+* Either way sound alone does not interrupt, it only turns the reply down:
+  `VoiceTurns` waits for words, and `OwnVoice` drops the ones the reply itself is
+  saying, unless the voice is far louder than LocalVQE leaves the reply.
+* The recogniser is given a list of words to expect (`VoiceContext`): spoken commands,
+  and the file names and terms of the conversation. Not the conversation itself, which
+  it recites when a word is too short to make out.
+  `log stream --predicate 'subsystem == "dev.solocoder.app"'` shows what was
+  heard. `defaults write dev.solocoder.app openagent.voiceTestRecording -bool true`
+  records 40 s of the next voice session, once, for tuning.
 * The answer's deltas are cut into sentences as they stream (`SpokenSentences`:
   code blocks and tables skipped, markup removed) and each goes to `/v1/tts`; the
   audio plays through the same engine.

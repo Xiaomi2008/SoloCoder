@@ -1,3 +1,4 @@
+import AVFoundation
 import AgentAppCore
 import AgentClient
 import Foundation
@@ -7,6 +8,204 @@ func voiceChecks(_ checks: Checks) {
     spokenSentenceChecks(checks)
     speechPieceChecks(checks)
     voiceTurnChecks(checks)
+    ownVoiceChecks(checks)
+    echoCancellerChecks(checks)
+    audioExceptionChecks(checks)
+}
+
+private func ownVoiceChecks(_ checks: Checks) {
+    let said = "我等着，你想说什么直接说。找到了：空中出招会把状态从跳跃切到攻击，而重力只对跳跃状态生效。"
+    func person(_ text: String, _ said: String, finished: Bool = true) -> Bool {
+        OwnVoice.isPerson(text, said: said, finished: finished)
+    }
+    checks.expect(!person("空中出招会把", said), "the reply's words are its own")
+    checks.expect(!person("空中出照会把状态", said), "also with a character misheard")
+    checks.expect(person("先别改这个文件", said), "other words are the person's")
+    checks.expect(person("停", said), "one word stops it, when it is a command")
+    checks.expect(!person("蝙蝠", "编译通过。我再补一个专门的回归测试。"), "a scrap of echo misheard as another word is not the person")
+    checks.expect(!person("编一通过我在补", "编译通过。我再补一个专门的回归测试。"), "nor are words that only sound like the reply's")
+    checks.expect(person("等一下", said) && person("别改了", said), "a short phrase with a command in it is")
+    checks.expect(OwnVoice.isPerson("好的", said: said, finished: true, trusting: true), "with the echo model a short answer counts")
+    checks.expect(!OwnVoice.isPerson("空中出招", said: said, finished: true, trusting: true), "and its own words still do not")
+    checks.expect(OwnVoice.isPerson("OK", said: said, finished: false, trusting: true), "nor does one word have to wait for the end of the turn")
+    checks.expect(!OwnVoice.isPerson("空", said: said, finished: false, trusting: true), "unless the reply has it too")
+    let start = Date(timeIntervalSince1970: 5_000)
+    var story = VoiceTurns()
+    story.cautious = true
+    story.trusting = true
+    story.runStarted(at: start)
+    _ = story.answerDelta("好，我给你换一个，讲一个故事。从前")
+    _ = story.speechStarted(at: start + 10)
+    story.sure = true
+    checks.equal(story.heardSoFar("换一个故事", at: start + 11), [.stopSpeaking, .cancelRun], "a clear voice counts even in the reply's own words")
+    var talk = Transcript()
+    talk.addUserMessage("把 timeout 改一下")
+    talk.addAssistantMessage("我改了 server.py")
+    let context = VoiceContext.text(talk)
+    checks.expect(context.hasSuffix(", server.py, timeout."), "the recogniser is told the terms used, the latest first (\(context))")
+    checks.expect(!context.contains("我改了"), "and no sentences, which it would recite")
+    checks.expect(VoiceContext.recites("停，停止，停下来，等一下，", context), "the list recited is nothing heard")
+    checks.expect(!VoiceContext.recites("停，停止。", context), "a word or two of it may have been said")
+    talk.addAssistantMessage("The tests pass in AppModel.swift now")
+    checks.expect(!VoiceContext.text(talk).contains("tests"), "plain English words are not terms")
+    checks.expect(!person("嗯", said), "and not when it is a noise")
+    checks.expect(!person("先别", said, finished: false), "two characters so far are too few to tell")
+    let english = "The server address was missing its version path, so every request went to the wrong place."
+    checks.expect(!person("missing its version path so every", english), "English, its own")
+    checks.expect(person("wait, check the other file first", english), "English, the person")
+    checks.expect(person("went to the wrong place no stop and check the other file", english), "the person starting over the echo")
+
+    let now = Date()
+    var turns = VoiceTurns()
+    turns.cautious = true
+    turns.runStarted(at: now)
+    _ = turns.answerDelta(said + " ")
+    let later = now.addingTimeInterval(10)
+    checks.equal(turns.speechStarted(at: later), [], "sound alone does not interrupt a cautious reply")
+    checks.equal(turns.heardSoFar("空中出招会", at: later), [], "nor do its own words")
+    checks.equal(turns.turnEnded("空中出招会把", at: later), [], "which are not sent, and the run goes on")
+    checks.expect(turns.speaking && turns.runActive, "it is still speaking and working")
+    _ = turns.speechStarted(at: later)
+    checks.equal(turns.heardSoFar("先别改这个", at: later), [.stopSpeaking, .cancelRun], "other words interrupt before the turn ends")
+    checks.equal(turns.turnEnded("先别改这个文件", at: later), [], "the message waits for the run to end")
+    checks.equal(turns.runEnded(), [.send("先别改这个文件")], "and is sent then")
+}
+
+/// The exception AVFoundation raises when the device is not there is an error,
+/// not the end of the app. A second tap on one bus raises the same kind.
+private func audioExceptionChecks(_ checks: Checks) {
+    let engine = AVAudioEngine()
+    let node = AVAudioPlayerNode()
+    engine.attach(node)
+    do {
+        try VoiceAudio.catching {
+            node.installTap(onBus: 0, bufferSize: 1024, format: nil) { _, _ in }
+            node.installTap(onBus: 0, bufferSize: 1024, format: nil) { _, _ in }
+        }
+        checks.expect(false, "a second tap raises")
+    } catch {
+        checks.expect(error is VoiceAudioError, "an audio exception becomes an error to show (\(error))")
+    }
+    do {
+        try VoiceAudio.catching { throw VoiceAudioError.microphoneDenied }
+        checks.expect(false, "errors pass through")
+    } catch {
+        checks.expect("\(error)".contains("Privacy"), "an ordinary error passes through")
+    }
+}
+
+/// A room, simulated: a "voice" played late and with reverberation into a mic.
+private func echoCancellerChecks(_ checks: Checks) {
+    let rate = 16_000
+    var seed: UInt64 = 7
+    func noise() -> Float {
+        seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return Float(seed >> 40) / Float(1 << 23) - 1
+    }
+    /// Noise through a wandering resonance, in syllables: busy like speech.
+    func babble(_ seconds: Double) -> [Float] {
+        var a: Float = 0, b: Float = 0, centre: Float = 0.2, loud: Float = 0
+        return (0..<Int(seconds * Double(rate))).map { i in
+            if i % 2_400 == 0 {
+                centre = 0.08 + 0.3 * abs(noise())
+                loud = abs(noise()) < 0.2 ? 0 : 0.3 + 0.7 * abs(noise())
+            }
+            let y = 0.05 * noise() * loud + 1.9 * cos(centre) * a - 0.9025 * b
+            b = a
+            a = y
+            return 0.5 * y
+        }
+    }
+    func power(_ x: ArraySlice<Float>) -> Float { x.reduce(0) { $0 + $1 * $1 } / Float(max(1, x.count)) }
+
+    let reply = babble(16)
+    let person = babble(2)
+    let lag = 4_000
+    let taps: [(Int, Float)] = (0..<60).map { ($0 * 37, $0 == 0 ? 0.6 : 0.15 * noise() * exp(-Float($0) / 15)) }
+    func room(echo: Bool, talkAt: Int?) -> [Float] {
+        var mic = reply.indices.map { _ in 0.0005 * noise() }
+        if echo {
+            for i in mic.indices { for (d, g) in taps where i - lag - d >= 0 { mic[i] += g * reply[i - lag - d] } }
+        }
+        if let talkAt { for (i, s) in person.enumerated() { mic[talkAt + i] += s } }
+        return mic
+    }
+    /// The seconds the mic was let through, from when the canceller settled.
+    func run(_ mic: [Float]) -> (canceller: EchoCanceller, open: [Double]) {
+        let canceller = EchoCanceller()
+        var open: [Double] = []
+        for i in stride(from: 0, to: reply.count - 256, by: 256) {
+            let time = 50 + Double(i) / Double(rate)
+            canceller.reference(Array(reply[i..<(i + 256)]), at: time)
+            let out = canceller.microphone(Array(mic[i..<(i + 256)]), at: time, playing: true)
+            // Louder than the room's own noise: in a pause of the reply the mic is open, rightly.
+            if i > lag + 9_600, power(out[...]) > 1e-5 { open.append(Double(i) / Double(rate)) }
+        }
+        return (canceller, open)
+    }
+
+    let alone = run(room(echo: true, talkAt: nil))
+    checks.equal(alone.canceller.state, .cancelling, "the echo's path is learned from one reply")
+    checks.expect(abs((alone.canceller.delay ?? 0) - 0.25) < 0.01, "its delay is found")
+    checks.expect(alone.canceller.reduction > 10, "and the echo is made much quieter")
+    checks.equal(alone.open, [], "the reply on its own is never let through")
+
+    let over = run(room(echo: true, talkAt: 10 * rate))
+    checks.expect(over.open.first.map { $0 >= 10 && $0 < 11 } ?? false, "talking over the reply is, within a second")
+
+    // A reference that never arrives, or arrives wrong: the reply still must not
+    // be heard as the person.
+    let blind = EchoCanceller()
+    let echoOnly = room(echo: true, talkAt: nil)
+    var leaked = false
+    for i in stride(from: 0, to: 8 * rate, by: 256) {
+        let out = blind.microphone(Array(echoOnly[i..<(i + 256)]), at: 50 + Double(i) / Double(rate), playing: true)
+        if out.contains(where: { $0 != 0 }) { leaked = true }
+    }
+    checks.expect(!leaked, "without a reference the mic is silent for as long as speech is queued")
+
+    // With a model that removes the echo: no learning, from the first words.
+    final class Perfect: EchoRemover {
+        var voice: [Float]
+        var at = 0
+        init(_ voice: [Float]) { self.voice = voice }
+        func clean(_ mic: [Float], played: [Float]) -> [Float]? {
+            defer { at += mic.count }
+            return Array(voice[at..<(at + mic.count)])
+        }
+        func reset() {}
+    }
+    var early = [Float](repeating: 0, count: reply.count)
+    for (i, s) in person.enumerated() { early[2 * rate + i] = s }
+    let model = EchoCanceller(remover: Perfect(early))
+    let noisyRoom = room(echo: true, talkAt: 2 * rate)
+    var heardAt: [Double] = []
+    for i in stride(from: 0, to: 8 * rate, by: 256) {
+        let time = 50 + Double(i) / Double(rate)
+        model.reference(Array(reply[i..<(i + 256)]), at: time)
+        let out = model.microphone(Array(noisyRoom[i..<(i + 256)]), at: time, playing: true)
+        if out.contains(where: { $0 != 0 }) { heardAt.append(Double(i) / Double(rate)) }
+    }
+    checks.expect(heardAt.first.map { $0 >= 2 && $0 < 2.5 } ?? false, "with the model, talking is heard two seconds into the first reply")
+    checks.expect(heardAt.allSatisfy { $0 >= 2 && $0 < 5 }, "and only talking")
+    // The real one, when it has been built.
+    let built = URL(fileURLWithPath: ProcessInfo.processInfo.environment["AGENT_REPO_ROOT"] ?? ".")
+        .appendingPathComponent(".build/localvqe/out")
+    if let real = LocalVQE(directory: built) {
+        var left: [Float] = [], echo: [Float] = []
+        let mic = room(echo: true, talkAt: nil)
+        for i in stride(from: 0, to: 6 * rate, by: 256) {
+            let out = real.clean(Array(mic[i..<(i + 256)]), played: Array(reply[i..<(i + 256)])) ?? []
+            if i > 2 * rate { left += out; echo += mic[i..<(i + 256)] }
+        }
+        checks.expect(power(left[...]) < power(echo[...]) / 1_000, "LocalVQE takes off 30 dB of echo")
+    } else {
+        print("  · skipped: LocalVQE is not built (scripts/build_app.sh builds it)")
+    }
+
+    let headphones = run(room(echo: false, talkAt: 10 * rate))
+    checks.equal(headphones.canceller.state, .noEcho, "headphones: no echo to remove")
+    checks.expect(headphones.open.contains { $0 >= 10 && $0 < 10.5 }, "and talking is heard at once")
 }
 
 private func speechPieceChecks(_ checks: Checks) {

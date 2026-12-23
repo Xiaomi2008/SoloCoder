@@ -1,5 +1,6 @@
 import AgentClient
 import Foundation
+import os
 
 /// Hands-free voice: the mic streams to the speech server, finished turns are
 /// sent to the agent, and its answer is spoken back a sentence at a time.
@@ -21,9 +22,14 @@ public final class VoiceMode: ObservableObject {
     @Published public private(set) var lastSent = ""
     /// Why voice mode stopped, or a problem worth showing while it runs.
     @Published public var problem: String?
-    /// Echo cancellation would not start with this mic and speaker: the mic
-    /// is silenced while the reply plays, so talking over it does nothing.
+    /// Apple's echo cancellation is on. When it would not start with this mic and
+    /// speaker, the app's own is used, and `echoState` says how far it is.
     @Published public private(set) var echoCancelling = true
+    @Published public private(set) var echoState = EchoCanceller.State.learning
+    /// The one-time test recording is running (`VoiceTestRecording`).
+    @Published public private(set) var testRecording = false
+    /// Talking over the reply stops it. Not yet, while the echo is being learned.
+    public var canTalkOver: Bool { echoCancelling || listenWhileSpeaking || echoState != .learning }
     /// Without echo cancellation, keep listening while the reply plays, so
     /// talking over it works: for headphones or a mic close to the mouth.
     @Published public var listenWhileSpeaking = VoiceServerSettings.listenWhileSpeaking {
@@ -46,6 +52,8 @@ public final class VoiceMode: ObservableObject {
     public var isOn: Bool { phase != .off }
 
     var send: ((String) -> Void)?
+    /// The words to expect (`VoiceContext`).
+    var conversation: (() -> String)?
     var cancelRun: (() -> Void)?
 
     private var turns = VoiceTurns()
@@ -54,6 +62,10 @@ public final class VoiceMode: ObservableObject {
     private var listen: VoiceSocket?
     private var speech: VoiceSocket?
     private var listenURL: URL?
+    /// The server's recogniser can be told what the conversation is about.
+    private var takesContext = false
+    private var sentContext = ""
+    private var speechBegan = Date()
     private var apiKey = ""
 
     private var nextJob = 0
@@ -71,6 +83,7 @@ public final class VoiceMode: ObservableObject {
     /// The next piece is sent when less than this is left to hear: time
     /// enough for the server's first audio even while Basalt is busy.
     private static let lowWater: TimeInterval = 1.5
+    private static let log = Logger(subsystem: "dev.solocoder.app", category: "voice")
 
     public init() {}
 
@@ -97,6 +110,7 @@ public final class VoiceMode: ObservableObject {
         speech = nil
         audio?.stop()
         audio = nil
+        testRecording = false
         echoCancelling = true
         openJobs = []
         dropPending()
@@ -127,10 +141,20 @@ public final class VoiceMode: ObservableObject {
             audio.onFailure = { [weak self] why in
                 Task { @MainActor in self?.fail(VoiceServerError.closed(why)) }
             }
+            audio.onEchoState = { [weak self] state in
+                Task { @MainActor in self?.echoState = state }
+            }
+            audio.onTestRecording = { [weak self] on in
+                Task { @MainActor in self?.testRecording = on }
+            }
+            echoState = .learning
             audio.muteWhileSpeaking = !listenWhileSpeaking
             try audio.start()
             self.audio = audio
             echoCancelling = audio.echoCancelling
+            turns.cautious = !audio.echoCancelling
+            turns.trusting = audio.hasEchoModel
+            if audio.hasEchoModel { echoState = .cancelling }
             refreshPhase()
         } catch {
             fail(error)
@@ -155,7 +179,8 @@ public final class VoiceMode: ObservableObject {
         socket.send(["type": "start", "language": language.rawValue])
         listen = socket
         heard = ""
-        if turns.hearing { turns.turnDiscarded() }
+        if turns.hearing || turns.unconfirmed { turns.turnDiscarded() }
+        audio?.duck(false)
         Task { [weak self] in
             do {
                 for try await message in socket.incoming() {
@@ -174,18 +199,45 @@ public final class VoiceMode: ObservableObject {
         case "ready":
             // Audio flows once the server has the settings.
             mic.socket = socket
+            takesContext = json["context"]?.boolValue ?? false
+            sentContext = ""
+            sendContext()
         case "speech_started":
             heard = ""
+            speechBegan = Date()
             perform(turns.speechStarted(at: Date()))
+            // At once, so the person knows they are heard; the words decide the rest.
+            if turns.unconfirmed, turns.trusting {
+                audio?.duck(true)
+                endShortTurn(on: socket)
+            }
         case "partial":
-            heard = json["text"]?.stringValue ?? heard
-        case "final":
             let text = json["text"]?.stringValue ?? ""
+            if VoiceContext.recites(text, sentContext) { return }
+            turns.sure = audio?.clearlyPerson ?? false
+            let interrupting = turns.heardSoFar(text, at: Date())
+            if !interrupting.isEmpty {
+                Self.log.notice("interrupted by \(text.count) characters, \(Int(Date().timeIntervalSince(self.speechBegan) * 1000)) ms after speech began")
+            }
+            perform(interrupting)
+            // Not shown while it may be the reply's own words.
+            if !turns.unconfirmed { heard = text }
+        case "final":
+            var text = json["text"]?.stringValue ?? ""
+            if VoiceContext.recites(text, sentContext) { text = "" }
             heard = ""
-            if !text.trimmingCharacters(in: .whitespaces).isEmpty { lastSent = text }
-            perform(turns.turnEnded(text))
+            let doubted = turns.unconfirmed
+            turns.sure = audio?.clearlyPerson ?? false
+            let actions = turns.turnEnded(text)
+            if doubted {
+                Self.log.notice("heard during the reply, \(text.count) characters: \(actions.isEmpty ? "its own voice, ignored" : "the person", privacy: .public)")
+            }
+            if !actions.isEmpty || !doubted, !text.trimmingCharacters(in: .whitespaces).isEmpty { lastSent = text }
+            perform(actions)
+            audio?.duck(false)
         case "discarded":
             heard = ""
+            audio?.duck(false)
             turns.turnDiscarded()
         case "error":
             problem = json["message"]?.stringValue
@@ -193,6 +245,33 @@ public final class VoiceMode: ObservableObject {
             break
         }
         refreshPhase()
+    }
+
+    /// The conversation so far tells the recogniser which terms to expect.
+    /// It is for the next turn, so it goes ahead of it: as the reply grows, and
+    /// when a run begins and ends.
+    private func sendContext() {
+        guard takesContext, let text = conversation?(), text != sentContext else { return }
+        sentContext = text
+        listen?.send(["type": "context", "text": text])
+    }
+
+    /// The server can wait two seconds after a cough before it gives up on words,
+    /// with the reply turned down all the while. Once it has been quiet for a
+    /// moment, ask for the answer now.
+    private func endShortTurn(on socket: VoiceSocket) {
+        let turn = speechBegan
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, self.listen === socket, self.speechBegan == turn,
+                      self.turns.unconfirmed, let audio = self.audio else { return }
+                if audio.quietFor >= 0.4 {
+                    socket.send(["type": "flush"])
+                    return
+                }
+            }
+        }
     }
 
     // MARK: speaking
@@ -251,6 +330,7 @@ public final class VoiceMode: ObservableObject {
             nextJob += 1
             openJobs.insert(id)
             speech.send(["type": "speak", "id": String(id), "text": piece, "voice": voice])
+            sendContext()
         }
         // Playback drains with no event to say so: look again shortly.
         if !pending.isEmpty, pendingCheck == nil {
@@ -281,7 +361,7 @@ public final class VoiceMode: ObservableObject {
     /// talking cannot (no echo cancellation).
     public func interrupt() {
         guard isOn, turns.speaking else { return }
-        perform(turns.speechStarted(at: Date()))
+        perform(turns.interrupted(at: Date()))
         turns.turnDiscarded()
         refreshPhase()
     }
@@ -300,12 +380,14 @@ public final class VoiceMode: ObservableObject {
         switch event {
         case .runStarted:
             turns.runStarted(at: Date())
+            sendContext()
         case .messageDelta(let delta):
             perform(turns.answerDelta(delta.delta))
         case .messageCompleted, .messageFailed:
             perform(turns.messageEnded())
         case .runCompleted, .runFailed, .runCancelled:
             perform(turns.runEnded())
+            sendContext()
         default:
             return
         }
