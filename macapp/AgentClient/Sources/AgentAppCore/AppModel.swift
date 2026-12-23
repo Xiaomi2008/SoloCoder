@@ -27,6 +27,9 @@ import Foundation
 @MainActor
 public final class AppModel: ObservableObject {
     @Published public var transcript = Transcript()
+    /// Hands-free voice for the session on screen. Its own object, so the
+    /// listening and speaking states redraw the voice bar, not the window.
+    public let voice = VoiceMode()
     /// How full the conversation is, from the last `context_usage` (or the
     /// estimate `session.load` returns). Nil for a new, empty conversation.
     @Published public var contextUsed: Int?
@@ -305,6 +308,9 @@ public final class AppModel: ObservableObject {
         browserUse = stored.bool(forKey: Self.browserUseKey)
         browserRemembersSignIns = stored.bool(forKey: Self.browserProfileKey)
         browserUsesChrome = stored.bool(forKey: Self.browserChromeKey)
+        voice.send = { [weak self] text in _ = self?.send(text) }
+        voice.conversation = { [weak self] in self.map { VoiceContext.text($0.transcript) } ?? "" }
+        voice.cancelRun = { [weak self] in self?.cancel() }
     }
 
     /// A non-bundled app has no Console entry that a developer finds quickly, so
@@ -721,6 +727,10 @@ public final class AppModel: ObservableObject {
     }
 
     private func applyEvent(_ event: AgentEvent) {
+        // Before the delta buffer: speech starts on the sentence, not the flush.
+        // A run's end comes below, once the composer is free for what was said
+        // while it wound down.
+        if !event.isTerminal { voice.observe(event) }
         if case .contextUsage(let usage) = event {
             // Twice a turn and not conversation: no flush, no transcript publish.
             contextUsed = usage.usedTokens
@@ -777,6 +787,7 @@ public final class AppModel: ObservableObject {
             // which the sidebar does whenever it appears.
             Task { await refreshSessions() }
             settleSteers()
+            voice.observe(event)
             // A run the user stopped must not start again on its own: a result
             // still waiting joins their next prompt. A failed run is no answer
             // about the task, and the agent was told it would be called back.
@@ -832,7 +843,8 @@ public final class AppModel: ObservableObject {
                     workingDir: settings.workingDir,
                     model: settings.model.isEmpty ? nil : settings.model,
                     permissionMode: settings.permissionMode,
-                    reasoningEffort: settings.reasoningEffort
+                    reasoningEffort: settings.reasoningEffort,
+                    voice: voice.isOn && owner == visibleSlotID
                 )
                 self.log("background callback: \(resumed.runId ?? "nothing to resume")")
                 if let runId = resumed.runId {
@@ -989,7 +1001,8 @@ public final class AppModel: ObservableObject {
                     sessionId: sessionId,
                     permissionMode: permissionMode,
                     images: images,
-                    reasoningEffort: reasoningEffort
+                    reasoningEffort: reasoningEffort,
+                    voice: voice.isOn
                 )
                 if owner == visibleSlotID {
                     sessionId = started.sessionId

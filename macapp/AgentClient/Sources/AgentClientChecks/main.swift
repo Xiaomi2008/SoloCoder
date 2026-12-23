@@ -523,6 +523,9 @@ do {
     composerChecks(checks)
     stage = "command palette"
     commandChecks(checks)
+    stage = "voice"
+    voiceChecks(checks)
+    await liveVoiceChecks(checks)
     stage = "launch"
     launchChecks(checks)
     stage = "live"

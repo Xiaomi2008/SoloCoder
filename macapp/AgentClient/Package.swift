@@ -39,7 +39,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "AgentClient"),
-        .target(name: "AgentAppCore", dependencies: ["AgentClient"]),
+        // Swift cannot catch the exceptions AVFoundation raises.
+        .target(name: "ObjCExceptions"),
+        .target(name: "AgentAppCore", dependencies: ["AgentClient", "ObjCExceptions"]),
         .target(
             name: "AgentAppUI",
             dependencies: ["AgentClient", "AgentAppCore", .product(name: "SwiftMath", package: "SwiftMath")]

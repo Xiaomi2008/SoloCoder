@@ -70,6 +70,44 @@ copy_app_icon() {
     cp "$out/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 }
 
+# LocalVQE, the model that takes the reply out of the mic in voice mode: its
+# library, built here from a pinned commit, and its weights, checked by hash.
+# Kept in `.build/localvqe`. Without cmake the app is built without it, and voice
+# mode falls back to its own filter.
+VQE_COMMIT="cf5bac96b3b1b49d6b0ca2ca2d75534785fc038c"
+VQE_MODEL="localvqe-v1.3-4.8M-f32.gguf"
+VQE_SHA="c4f7912485c32cfc206c536f2f050b52513f2f613fdbc616391f6b26ab1d51ec"
+copy_echo_model() {
+    local dir="$ROOT/.build/localvqe"
+    local out="$dir/out"
+    if [[ "$(cat "$out/commit" 2>/dev/null)" != "$VQE_COMMIT" ]]; then
+        command -v cmake >/dev/null || { echo "    no cmake: voice mode will not have its echo model" >&2; return 0; }
+        rm -rf "$dir"
+        mkdir -p "$out"
+        git init -q "$dir/src"
+        git -C "$dir/src" fetch -q --depth 1 https://github.com/localai-org/LocalVQE.git "$VQE_COMMIT"
+        git -C "$dir/src" -c advice.detachedHead=false checkout -q FETCH_HEAD
+        git -C "$dir/src" submodule --quiet update --init --depth 1 ggml/vendor/ggml
+        # One file that needs nothing but the system, for any Apple Silicon Mac.
+        cmake -S "$dir/src/ggml" -B "$dir/build" -DCMAKE_BUILD_TYPE=Release -DLOCALVQE_BUILD_SHARED=ON \
+            -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DGGML_CPU_ALL_VARIANTS=OFF -DGGML_NATIVE=OFF \
+            -DGGML_METAL=OFF -DGGML_BLAS=OFF -DGGML_ACCELERATE=OFF -DGGML_OPENMP=OFF \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 > "$dir/build.log" 2>&1 &&
+            cmake --build "$dir/build" -j 8 --target localvqe_shared >> "$dir/build.log" 2>&1 ||
+            { echo "LocalVQE did not build; see $dir/build.log" >&2; exit 1; }
+        cp -L "$dir/build/liblocalvqe.dylib" "$out/liblocalvqe.dylib"
+        curl -fsSL -o "$out/$VQE_MODEL" "https://huggingface.co/LocalAI-io/LocalVQE/resolve/main/$VQE_MODEL"
+        echo "$VQE_SHA  $out/$VQE_MODEL" | shasum -a 256 -c - >/dev/null ||
+            { echo "LocalVQE's weights are not the ones expected" >&2; exit 1; }
+        cat "$dir/src/LICENSE" "$dir/src/ggml/vendor/ggml/LICENSE" > "$out/LocalVQE-LICENSE.txt"
+        echo "$VQE_COMMIT" > "$out/commit"
+    fi
+    mkdir -p "$APP/Contents/Frameworks"
+    cp "$out/liblocalvqe.dylib" "$APP/Contents/Frameworks/"
+    cp "$out/$VQE_MODEL" "$out/LocalVQE-LICENSE.txt" "$APP/Contents/Resources/"
+    codesign --force --sign "$SIGN" --timestamp=none "$APP/Contents/Frameworks/liblocalvqe.dylib" 2>/dev/null
+}
+
 # SwiftPM's resource bundles (SwiftMath's math fonts), where `Bundle.module` looks
 # in an app: `Contents/Resources`. Built beside the binary, they are not in the
 # bundle unless copied, and a missing one is a crash on the first formula.
@@ -127,6 +165,7 @@ while [[ $# -gt 0 ]]; do
             cp "$PKG/.build/release/solocoder" "$APP/Contents/MacOS/SoloCoder"
             copy_app_resources
             copy_app_icon
+            copy_echo_model
             # A bundle built before the icon existed has no key naming it.
             /usr/libexec/PlistBuddy -c "Print :CFBundleIconFile" "$APP/Contents/Info.plist" >/dev/null 2>&1 ||
                 /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP/Contents/Info.plist"
@@ -179,6 +218,8 @@ cp -R "$PY_DIR" "$APP/Contents/Resources/sidecar/python"
 copy_app_source
 copy_app_resources
 copy_app_icon
+echo "==> echo model"
+copy_echo_model
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -209,6 +250,18 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     -->
     <key>NSLocalNetworkUsageDescription</key>
     <string>SoloCoder talks to the model servers you add, including ones on your local network.</string>
+    <!--
+      Voice mode: the mic streams to the speech server and its voice plays back.
+      That connection is the app's own (URLSession WebSockets), so unlike the
+      sidecar's it is under ATS: NSAllowsLocalNetworking lets it speak ws:// to
+      a .local name or an IP address, which is where a speech server runs.
+    -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>In voice mode SoloCoder listens to you and sends what you say to your speech server.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>   <true/>
+    </dict>
 </dict>
 </plist>
 PLIST
@@ -224,6 +277,8 @@ ENTITLEMENTS="$ROOT/macapp/entitlements.plist"
 # signed without this is not reproducible, and a quarantined `.so` in
 # site-packages is a first-exec prompt the user cannot answer usefully.
 xattr -cr "$APP"
+[[ -f "$APP/Contents/Frameworks/liblocalvqe.dylib" ]] &&
+    codesign --force --sign "$SIGN" --timestamp=none "$APP/Contents/Frameworks/liblocalvqe.dylib"
 # Innermost first: signing a directory before its contents invalidates it.
 find "$APP/Contents/Resources/sidecar/python" -type f \
     \( -name '*.dylib' -o -name '*.so' -o -name '*.bundle' \) -print0 |

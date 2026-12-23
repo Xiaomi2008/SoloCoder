@@ -1,0 +1,12 @@
+# The speech server's environment on the GPU machine (deploy/install.sh makes it).
+# torch and torchaudio come from the CUDA 12.8 index, which covers Ada (RTX 40) and Blackwell (RTX 50).
+# transformers stays at 5.15.1: qwen-tts-hf's codec breaks on 5.24, and 5.15.1 already has Nemotron 3.5 ASR.
+faster-qwen3-tts==0.5.4
+qwen-tts-hf==0.1.1.post1
+transformers==5.15.1
+numpy
+soundfile
+starlette>=0.40
+uvicorn[standard]>=0.30
+silero-vad==6.3
+onnxruntime==1.32.0

@@ -555,7 +555,8 @@ public actor AgentServiceClient {
         maxTurns: Int? = nil,
         permissionMode: PermissionMode = .ask,
         images: [String] = [],
-        reasoningEffort: ReasoningEffort? = nil
+        reasoningEffort: ReasoningEffort? = nil,
+        voice: Bool = false
     ) async throws -> RunStartResult {
         var params: [String: JSONValue] = [
             "prompt": .string(prompt),
@@ -567,6 +568,8 @@ public actor AgentServiceClient {
         if let maxTurns { params["max_turns"] = .int(maxTurns) }
         if !images.isEmpty { params["images"] = .array(images.map(JSONValue.string)) }
         if let reasoningEffort { params["reasoning_effort"] = .string(reasoningEffort.rawValue) }
+        // The reply will be read aloud: the service asks the model for speech.
+        if voice { params["voice"] = .bool(true) }
 
         let result = try await call("run.start", params: .object(params))
         return try decode(RunStartResult.self, from: result)
@@ -578,7 +581,8 @@ public actor AgentServiceClient {
         workingDir: String,
         model: String? = nil,
         permissionMode: PermissionMode = .ask,
-        reasoningEffort: ReasoningEffort? = nil
+        reasoningEffort: ReasoningEffort? = nil,
+        voice: Bool = false
     ) async throws -> ResumeResult {
         var params: [String: JSONValue] = [
             "resume_background": .bool(true),
@@ -588,6 +592,7 @@ public actor AgentServiceClient {
         ]
         if let model { params["model"] = .string(model) }
         if let reasoningEffort { params["reasoning_effort"] = .string(reasoningEffort.rawValue) }
+        if voice { params["voice"] = .bool(true) }
         return try decode(ResumeResult.self, from: try await call("run.start", params: .object(params)))
     }
 

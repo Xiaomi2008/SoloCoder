@@ -193,6 +193,10 @@ public struct SettingsView: View {
                     }
                 }
 
+                SettingsSection(title: "Voice mode") {
+                    VoiceServerForm()
+                }
+
                 SettingsSection(title: "Add a model server") {
                     VStack(alignment: .leading, spacing: 10) {
                         Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
@@ -364,6 +368,67 @@ public struct SettingsView: View {
 /// accent, which is blue on a machine set to blue, so a focused field in a
 /// violet window is the one blue thing on screen. The style here is the
 /// composer's: a recessed fill, a hairline, and the app's accent on focus.
+/// Where voice mode's speech server is (`voice_server/` in the repository, run
+/// on a machine with a GPU), and its key.
+private struct VoiceServerForm: View {
+    @State private var address = VoiceServerSettings.url
+    @State private var key = ""
+    @State private var hasKey = VoiceServerSettings.hasKey
+    @State private var notice: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    Text("Speech server").font(.caption2).foregroundStyle(Theme.faint)
+                    SettingsField(placeholder: "gpu-box.local:8160", text: $address)
+                }
+                GridRow {
+                    Text("API key").font(.caption2).foregroundStyle(Theme.faint)
+                    SettingsField(placeholder: hasKey ? "saved in Keychain — paste to replace" : "the server's --api-key-file", text: $key, secure: true)
+                }
+            }
+            HStack(spacing: 10) {
+                Button("Save") { save() }
+                    .disabled(address == VoiceServerSettings.url && key.isEmpty)
+                if hasKey {
+                    Button("Remove key") {
+                        notice = VoiceServerSettings.saveApiKey("") ?? "key removed"
+                        hasKey = VoiceServerSettings.hasKey
+                    }
+                }
+                if let notice {
+                    Text(notice).font(.caption2).foregroundStyle(Theme.muted)
+                }
+            }
+            Text("The mic button in the composer (⇧⌘V) starts voice mode: talk, pause, and the agent answers aloud. Speak over it to interrupt. The server finds the turns, transcribes and speaks; the key is kept in the Keychain.")
+                .font(.caption2)
+                .foregroundStyle(Theme.faint)
+        }
+    }
+
+    private func save() {
+        if !address.isEmpty {
+            do {
+                _ = try VoiceServerSettings.endpoint(address, path: "/v1/listen")
+            } catch {
+                notice = "\(error)"
+                return
+            }
+        }
+        VoiceServerSettings.url = address
+        if !key.isEmpty {
+            if let problem = VoiceServerSettings.saveApiKey(key) {
+                notice = "could not save the key: \(problem)"
+                return
+            }
+            key = ""
+        }
+        hasKey = VoiceServerSettings.hasKey
+        notice = "saved"
+    }
+}
+
 private struct SettingsField: View {
     let placeholder: String
     @Binding var text: String
