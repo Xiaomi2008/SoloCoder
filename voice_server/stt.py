@@ -52,7 +52,8 @@ class NemotronStt:
         self.model, self.device = model, device
         self.latency_ms = int(self.processor.streaming_latency_ms)
 
-    def open(self, language: str, on_text: Callable[[str], None]) -> NemotronStream:
+    def open(self, language: str, on_text: Callable[[str], None], context: str = "") -> NemotronStream:
+        # this model has nowhere to put the context
         return NemotronStream(self, language, on_text)
 
     def warmup(self) -> None:

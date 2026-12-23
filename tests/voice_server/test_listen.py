@@ -196,3 +196,20 @@ def test_smart_turn_done_but_words_unfinished_holds_the_turn():
     assert [m["type"] for m in got] == ["speech_started", "final"]
     assert got[-1]["ended_by"] == "smart_turn_held" and got[-1]["turn_probability"] == 0.9
     assert len(stt.streams) == 1
+
+
+def test_the_conversation_reaches_the_stt_of_the_next_turn():
+    client, stt, _, start = session()
+    with client.websocket_connect("/v1/listen", headers=AUTH) as ws:
+        ws.send_text(json.dumps({**start, "context": "the first"}))
+        send_audio(ws, tone(0.5))
+        send_audio(ws, silence(0.6))
+        until(ws, "final")
+        ws.send_text(json.dumps({"type": "context", "text": "x" * 3000 + "server.py"}))
+        send_audio(ws, tone(0.5))
+        send_audio(ws, silence(0.6))
+        until(ws, "final")
+        ws.send_text(json.dumps({"type": "context", "text": 3}))
+        assert until(ws, "error")[-1]["message"] == "context must be text"
+    assert stt.contexts[0] == "the first"
+    assert stt.contexts[1].endswith("server.py") and len(stt.contexts[1]) == 1000

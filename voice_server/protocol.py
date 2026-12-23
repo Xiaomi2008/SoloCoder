@@ -10,6 +10,9 @@ STT_SAMPLE_RATE = 16000
 #: The longest text one `speak` message may carry.
 MAX_SPEAK_CHARS = 2000
 
+#: The most conversation an STT model is given as context: the end of it is kept.
+MAX_CONTEXT_CHARS = 1000
+
 #: What a client may ask for -> what the STT model is conditioned on.
 STT_LANGUAGES = {"auto": "auto", "en": "en-US", "zh": "zh-CN"}
 #: A reply's language -> the name Qwen3-TTS takes.
@@ -42,6 +45,15 @@ def stt_language(requested: str | None) -> str:
     if key not in STT_LANGUAGES:
         raise ValueError(f"language must be one of {sorted(STT_LANGUAGES)}, not {requested!r}")
     return STT_LANGUAGES[key]
+
+
+def stt_context(text: object) -> str:
+    """What a client sent as context, cut to size."""
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        raise ValueError("context must be text")
+    return text.strip()[-MAX_CONTEXT_CHARS:]
 
 
 def tts_language(requested: str | None, text: str) -> str:

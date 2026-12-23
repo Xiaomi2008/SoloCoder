@@ -20,7 +20,7 @@ import numpy as np
 from starlette.websockets import WebSocket
 
 from .engines import SttEngine, SttStream
-from .protocol import STT_SAMPLE_RATE, detect_language, pcm16_to_float, split_language_tags, stt_language
+from .protocol import STT_SAMPLE_RATE, detect_language, pcm16_to_float, split_language_tags, stt_context, stt_language
 from .sockets import Outbox, messages
 
 #: Silero's frame: 512 samples, 32 ms at 16 kHz.
@@ -143,6 +143,7 @@ class ListenSession:
         self.vad: Vad | None = None
         self.settings = ListenSettings()
         self.language = "auto"
+        self.context = ""  # what the conversation is about, for the next turn's STT
         self.pending = np.zeros(0, np.float32)
         self.preroll: collections.deque[np.ndarray] = collections.deque()
         self.speech_run_ms = 0
@@ -162,6 +163,11 @@ class ListenSession:
                     self.out.put({"type": "error", "message": "messages must be JSON objects"})
                 elif data.get("type") == "start":
                     self._start(data)
+                elif data.get("type") == "context":
+                    try:
+                        self.context = stt_context(data.get("text"))
+                    except ValueError as e:
+                        self.out.put({"type": "error", "message": str(e)})
                 elif data.get("type") == "flush":
                     if self.turn:
                         self._end_turn("client")
@@ -180,16 +186,18 @@ class ListenSession:
     def _start(self, data: dict) -> None:
         try:
             language, settings = stt_language(data.get("language")), ListenSettings.from_message(data)
+            context = stt_context(data.get("context"))
         except ValueError as e:
             self.out.put({"type": "error", "message": str(e)})
             return
         self._drop_turn()
-        self.language, self.settings = language, settings
+        self.language, self.settings, self.context = language, settings, context
         self.vad = self.vad_factory()
         self.pending = np.zeros(0, np.float32)
         self.preroll = collections.deque(maxlen=max(1, settings.preroll_ms // FRAME_MS))
         self.speech_run_ms = 0
         self.out.put({"type": "ready", "language": data.get("language") or "auto",
+                      "context": True,  # `context` messages are understood
                       "settings": dataclasses.asdict(settings)})
 
     # ---- audio, frame by frame
@@ -238,7 +246,7 @@ class ListenSession:
                 last[0] = clean
                 loop.call_soon_threadsafe(self._partial, n, clean)
 
-        stream = self.stt.open(self.language, on_text)
+        stream = self.stt.open(self.language, on_text, self.context)
         audio = list(self.preroll)
         for f in audio:
             stream.feed(f)

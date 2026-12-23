@@ -52,8 +52,10 @@ class FakeStt:
         """`suffix` ends every partial, e.g. ", and" for a speaker who sounds unfinished."""
         self.silent, self.suffix = silent, suffix
         self.streams: list[FakeStream] = []
+        self.contexts: list[str] = []
 
-    def open(self, language: str, on_text: Callable[[str], None]) -> FakeStream:
+    def open(self, language: str, on_text: Callable[[str], None], context: str = "") -> FakeStream:
+        self.contexts.append(context)
         self.streams.append((SilentStream if self.silent else FakeStream)(language, on_text, self.suffix))
         return self.streams[-1]
 

@@ -6,7 +6,7 @@ and the conversation stay in SoloCoder on the Mac.
 
 | | Model | Where | Measured on TaoPC |
 |---|---|---|---|
-| Speech to text | `nvidia/nemotron-3.5-asr-streaming-0.6b` (English, Chinese and 38 more; language detected per utterance or pinned) | the GPU, three shallow copies sharing one set of weights | 320 ms chunks; a turn's text ~30 ms after it ends (130-550 ms on the CPU) |
+| Speech to text | `Qwen/Qwen3-ASR-0.6B-hf` (Chinese, English, both in one sentence, and 28 more), told which words to expect | the GPU | the turn so far every 350 ms, 60-110 ms each; first words 0.26 s into a turn |
 | Text to speech | `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` via faster-qwen3-tts (CUDA graphs) | the same GPU (the RTX 4080) | first audio 55-90 ms; 250-470 ms while Basalt generates on the same card |
 
 Speech is made at temperature 0.6 with a style instruction ("calm, warm, natural
@@ -16,7 +16,13 @@ also sends a reply in a few large pieces, not a sentence at a time. Change them 
 `--tts-temperature`, `--tts-style` (`''` for none) and `--tts-chunk-size`.
 | Turn taking | Silero VAD v6 (ONNX, numpy) and pipecat's Smart Turn v3.2 (ONNX) | CPU | VAD 0.1 ms per 32 ms frame; Smart Turn ~35 ms per pause |
 
-Both models together take 4.0 GB of the GPU.
+Both models together take 4.2 GB of the GPU.
+
+It was `nvidia/nemotron-3.5-asr-streaming-0.6b` (still there: `--stt-model`), which wrote nothing
+or nonsense for short phrases and for Chinese with English terms in it. The same synthetic
+recordings through `/v1/listen`, word for word right: short phrases 26 of 48 against Qwen's 42,
+sentences about code 4 of 32 against 19. `--stt-model Qwen/Qwen3-ASR-1.7B-hf` did no better on
+those and takes 2.4 GB more.
 
 ## Running it
 
@@ -68,9 +74,10 @@ on; the server finds the turns.
 
 | Client sends | Server answers |
 |---|---|
-| `{"type": "start", "language": "auto" \| "en" \| "zh", ...settings}` | `{"type": "ready", "language", "settings"}` |
+| `{"type": "start", "language": "auto" \| "en" \| "zh", ...settings}` | `{"type": "ready", "language", "context": true, "settings"}` |
 | binary audio, continuously | `{"type": "speech_started", "turn"}` once speech has lasted `start_ms`; then `{"type": "partial", "turn", "text"}` as it grows |
 | | `{"type": "final", "turn", "text", "language", "audio_ms", "ended_by", "turn_probability"?, "finalize_ms"}` when the turn is over, or `{"type": "discarded", "turn", "reason"}` for a turn with no words |
+| `{"type": "context", "text"}`: words to expect, best as `Vocabulary: a, b, c.` (given sentences, the model recites them for sounds it cannot make out), at most 1000 characters (also a field of `start`, and of `/v1/stt`'s) | nothing; the next turn is recognised with it |
 | `{"type": "flush"}` (e.g. a push-to-talk key released) | ends the current turn now: its `final` has `ended_by: "client"` |
 | `{"type": "stop"}` | `{"type": "discarded", "reason": "stopped"}` for a turn in progress, then `{"type": "stopped"}` |
 

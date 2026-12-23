@@ -30,7 +30,7 @@ class SttEngine(Protocol):
     device: str
     latency_ms: int
 
-    def open(self, language: str, on_text: Callable[[str], None]) -> SttStream:
+    def open(self, language: str, on_text: Callable[[str], None], context: str = "") -> SttStream:
         """Start an utterance. `language` is a model language (`auto`, `en-US`, `zh-CN`);
         `on_text` gets the transcript so far, from another thread, each time it grows."""
 

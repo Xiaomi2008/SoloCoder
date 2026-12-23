@@ -19,7 +19,7 @@ from .engines import SttEngine, TtsEngine
 from .listen import ListenSession, TurnDetector, Vad
 from .sockets import Outbox, messages
 from .protocol import (MAX_SPEAK_CHARS, STT_SAMPLE_RATE, detect_language, float_to_pcm16, pcm16_to_float,
-                       split_language_tags, stt_language, tts_language)
+                       split_language_tags, stt_context, stt_language, tts_language)
 
 #: WebSocket close code for a missing or wrong API key (policy violation).
 CLOSE_UNAUTHORIZED = 1008
@@ -108,6 +108,7 @@ class SttSession:
                     self._drop()
                     try:
                         language = stt_language(data.get("language"))
+                        context = stt_context(data.get("context"))
                     except ValueError as e:
                         self.out.put({"type": "error", "message": str(e)})
                         continue
@@ -121,7 +122,7 @@ class SttSession:
 
                     self.samples = 0
                     self.pinned = None if language == "auto" else (data.get("language") or "").lower()
-                    self.stream = self.engine.open(language, on_text)
+                    self.stream = self.engine.open(language, on_text, context)
                     self.out.put({"type": "ready", "language": data.get("language") or "auto"})
                 elif data.get("type") == "end":
                     if self.stream is None:
