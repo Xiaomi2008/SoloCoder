@@ -1959,6 +1959,19 @@ struct VoiceBar: View {
                 .labelsHidden()
                 .fixedSize()
                 .help("What the speech recogniser listens for: Auto hears English and Chinese, a turn at a time")
+                if voice.phase == .speaking {
+                    Button {
+                        voice.interrupt()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Stop the reply")
+                    .accessibilityLabel("Stop the reply")
+                }
                 Button {
                     voice.stop()
                 } label: {
@@ -2008,6 +2021,8 @@ struct VoiceBar: View {
     private var detail: String {
         if !voice.heard.isEmpty { return voice.heard }
         switch voice.phase {
+        case .speaking where !voice.echoCancelling:
+            return "no echo cancellation with this mic and speaker: press stop to interrupt"
         case .speaking: return "speak to interrupt"
         case .listening where !voice.lastSent.isEmpty: return "“\(voice.lastSent)”"
         case .listening: return "go ahead and talk"

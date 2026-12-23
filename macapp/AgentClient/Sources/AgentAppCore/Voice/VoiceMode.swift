@@ -21,6 +21,9 @@ public final class VoiceMode: ObservableObject {
     @Published public private(set) var lastSent = ""
     /// Why voice mode stopped, or a problem worth showing while it runs.
     @Published public var problem: String?
+    /// Echo cancellation would not start with this mic and speaker: the mic
+    /// is silenced while the reply plays, so talking over it does nothing.
+    @Published public private(set) var echoCancelling = true
     @Published public var language: VoiceLanguage = VoiceServerSettings.language {
         didSet {
             guard language != oldValue else { return }
@@ -79,6 +82,7 @@ public final class VoiceMode: ObservableObject {
         speech = nil
         audio?.stop()
         audio = nil
+        echoCancelling = true
         openJobs = []
         turns = VoiceTurns()
     }
@@ -109,6 +113,7 @@ public final class VoiceMode: ObservableObject {
             }
             try audio.start()
             self.audio = audio
+            echoCancelling = audio.echoCancelling
             refreshPhase()
         } catch {
             fail(error)
@@ -225,6 +230,15 @@ public final class VoiceMode: ObservableObject {
         openJobs = []
         speech?.send(["type": "cancel"])
         audio?.stopPlayback()
+    }
+
+    /// Stop the reply now, as talking over it would: the stop button, for when
+    /// talking cannot (no echo cancellation).
+    public func interrupt() {
+        guard isOn, turns.speaking else { return }
+        perform(turns.speechStarted(at: Date()))
+        turns.turnDiscarded()
+        refreshPhase()
     }
 
     private func playbackIdle() {

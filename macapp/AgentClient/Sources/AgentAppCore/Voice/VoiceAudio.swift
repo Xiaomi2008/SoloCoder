@@ -9,13 +9,20 @@ import Foundation
 /// voice comes back through the mic and the speech server hears the person
 /// talking over the reply, stopping it a second after it starts.
 ///
+/// Voice processing does not start with every pair of devices (an iPhone's
+/// mic through Continuity with a display's speakers, for one: error -10875).
+/// Then the engine starts without it, `echoCancelling` is false, and the mic
+/// sends silence while the reply plays and for a moment after, so the agent
+/// does not hear itself; talking over it does nothing then, the voice bar's
+/// stop button stops it.
+///
 /// The mic is delivered as 16 kHz mono 16-bit PCM, what `/v1/listen` takes; the
 /// speech comes in as 24 kHz PCM from `/v1/tts`.
 public final class VoiceAudio: @unchecked Sendable {
     public static let micRate: Double = 16_000
 
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    private var engine = AVAudioEngine()
+    private var player = AVAudioPlayerNode()
     private let micFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: micRate, channels: 1, interleaved: true)!
     private var playFormat: AVAudioFormat
     private var converter: AVAudioConverter?
@@ -25,6 +32,16 @@ public final class VoiceAudio: @unchecked Sendable {
     private var queued = 0
     /// Bumped by `stopPlayback`, so buffers it threw away do not count as played.
     private var generation = 0
+    /// Without echo cancellation the mic is silenced until then: the room
+    /// still rings for a moment after the last sample plays.
+    private var quietUntil = Date.distantPast
+    private static let echoTail: TimeInterval = 0.4
+
+    /// Apple's echo cancellation is on. False when it would not start with
+    /// these devices, and voice mode went on without it.
+    public private(set) var echoCancelling = true
+    /// Why echo cancellation is off.
+    public private(set) var echoCancellingProblem: String?
 
     /// Mic audio, on the audio thread.
     public var onMic: (@Sendable (Data) -> Void)?
@@ -48,11 +65,30 @@ public final class VoiceAudio: @unchecked Sendable {
     }
 
     public func start() throws {
+        do {
+            try startEngine(voiceProcessing: true)
+            echoCancelling = true
+            echoCancellingProblem = nil
+        } catch {
+            // A new engine: the failed one can keep half of the voice
+            // processing set up.
+            tearDown()
+            engine = AVAudioEngine()
+            player = AVAudioPlayerNode()
+            try startEngine(voiceProcessing: false)
+            echoCancelling = false
+            echoCancellingProblem = error.localizedDescription
+        }
+    }
+
+    private func startEngine(voiceProcessing: Bool) throws {
         let input = engine.inputNode
-        try input.setVoiceProcessingEnabled(true)
-        // Voice processing turns other apps down while it runs; music in the
-        // background should stay as it was.
-        input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        if voiceProcessing {
+            try input.setVoiceProcessingEnabled(true)
+            // Voice processing turns other apps down while it runs; music in
+            // the background should stay as it was.
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        }
 
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: playFormat)
@@ -95,13 +131,20 @@ public final class VoiceAudio: @unchecked Sendable {
     public func stop() {
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
         configurationObserver = nil
-        engine.inputNode.removeTap(onBus: 0)
         stopPlayback()
+        tearDown()
+    }
+
+    private func tearDown() {
+        engine.inputNode.removeTap(onBus: 0)
         player.stop()
         engine.stop()
         // Off again, so the next start sets it up from a clean engine and other
         // apps get their normal audio back.
-        try? engine.inputNode.setVoiceProcessingEnabled(false)
+        if engine.inputNode.isVoiceProcessingEnabled {
+            try? engine.inputNode.setVoiceProcessingEnabled(false)
+        }
+        if engine.attachedNodes.contains(player) { engine.detach(player) }
     }
 
     private func deliver(_ buffer: AVAudioPCMBuffer, ratio: Double) {
@@ -123,7 +166,13 @@ public final class VoiceAudio: @unchecked Sendable {
             return buffer
         }
         guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData else { return }
-        onMic?(Data(bytes: samples[0], count: Int(out.frameLength) * 2))
+        let count = Int(out.frameLength) * 2
+        if !echoCancelling, lock.withLock({ queued > 0 || Date() < quietUntil }) {
+            // Silence rather than nothing: the server's clock keeps running.
+            onMic?(Data(count: count))
+            return
+        }
+        onMic?(Data(bytes: samples[0], count: count))
     }
 
     // MARK: playback
@@ -153,6 +202,7 @@ public final class VoiceAudio: @unchecked Sendable {
     public func stopPlayback() {
         lock.withLock {
             generation += 1
+            if queued > 0 { quietUntil = Date().addingTimeInterval(Self.echoTail) }
             queued = 0
         }
         player.stop()
@@ -166,6 +216,7 @@ public final class VoiceAudio: @unchecked Sendable {
         let idle: Bool = lock.withLock {
             guard mine == generation else { return false }
             queued = max(0, queued - 1)
+            if queued == 0 { quietUntil = Date().addingTimeInterval(Self.echoTail) }
             return queued == 0
         }
         if idle { onPlaybackIdle?() }
