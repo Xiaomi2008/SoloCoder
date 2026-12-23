@@ -1959,6 +1959,21 @@ struct VoiceBar: View {
                 .labelsHidden()
                 .fixedSize()
                 .help("What the speech recogniser listens for: Auto hears English and Chinese, a turn at a time")
+                if !voice.echoCancelling {
+                    Button {
+                        voice.listenWhileSpeaking.toggle()
+                    } label: {
+                        Image(systemName: voice.listenWhileSpeaking ? "headphones" : "ear.trianglebadge.exclamationmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(voice.listenWhileSpeaking ? Color.accentColor : Theme.muted)
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    .help(voice.listenWhileSpeaking
+                        ? "Listening while it speaks, so you can talk over it. No echo cancellation with this mic and speaker: if it stops itself, it is hearing its own voice; click to stop listening while it speaks."
+                        : "Not listening while it speaks: no echo cancellation with this mic and speaker. Click to listen anyway, with headphones or a mic close to your mouth, so you can talk over it.")
+                    .accessibilityLabel(voice.listenWhileSpeaking ? "Stop listening while it speaks" : "Listen while it speaks")
+                }
                 if voice.phase == .speaking {
                     Button {
                         voice.interrupt()
@@ -2021,8 +2036,8 @@ struct VoiceBar: View {
     private var detail: String {
         if !voice.heard.isEmpty { return voice.heard }
         switch voice.phase {
-        case .speaking where !voice.echoCancelling:
-            return "no echo cancellation with this mic and speaker: press stop to interrupt"
+        case .speaking where !voice.echoCancelling && !voice.listenWhileSpeaking:
+            return "not listening while it speaks: press stop, or the ear button to talk over it"
         case .speaking: return "speak to interrupt"
         case .listening where !voice.lastSent.isEmpty: return "“\(voice.lastSent)”"
         case .listening: return "go ahead and talk"

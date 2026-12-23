@@ -99,6 +99,7 @@ public enum VoiceServerError: Error, CustomStringConvertible {
 public enum VoiceServerSettings {
     private static let urlKey = "openagent.voiceServer"
     private static let languageKey = "openagent.voiceLanguage"
+    private static let listenWhileSpeakingKey = "openagent.voiceListenWhileSpeaking"
     private static let keychainService = "dev.solocoder.voice-server"
 
     public static var url: String {
@@ -113,6 +114,13 @@ public enum VoiceServerSettings {
     public static var language: VoiceLanguage {
         get { VoiceLanguage(rawValue: UserDefaults.standard.string(forKey: languageKey) ?? "") ?? .auto }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: languageKey) }
+    }
+
+    /// Without echo cancellation, keep the mic open while the reply plays: for
+    /// headphones or a mic close to the mouth, which hear little of the reply.
+    public static var listenWhileSpeaking: Bool {
+        get { UserDefaults.standard.bool(forKey: listenWhileSpeakingKey) }
+        set { UserDefaults.standard.set(newValue, forKey: listenWhileSpeakingKey) }
     }
 
     /// The socket address for one of the server's routes, from what the person typed.

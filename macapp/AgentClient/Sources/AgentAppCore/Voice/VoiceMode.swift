@@ -24,6 +24,14 @@ public final class VoiceMode: ObservableObject {
     /// Echo cancellation would not start with this mic and speaker: the mic
     /// is silenced while the reply plays, so talking over it does nothing.
     @Published public private(set) var echoCancelling = true
+    /// Without echo cancellation, keep listening while the reply plays, so
+    /// talking over it works: for headphones or a mic close to the mouth.
+    @Published public var listenWhileSpeaking = VoiceServerSettings.listenWhileSpeaking {
+        didSet {
+            VoiceServerSettings.listenWhileSpeaking = listenWhileSpeaking
+            audio?.muteWhileSpeaking = !listenWhileSpeaking
+        }
+    }
     @Published public var language: VoiceLanguage = VoiceServerSettings.language {
         didSet {
             guard language != oldValue else { return }
@@ -111,6 +119,7 @@ public final class VoiceMode: ObservableObject {
             audio.onFailure = { [weak self] why in
                 Task { @MainActor in self?.fail(VoiceServerError.closed(why)) }
             }
+            audio.muteWhileSpeaking = !listenWhileSpeaking
             try audio.start()
             self.audio = audio
             echoCancelling = audio.echoCancelling

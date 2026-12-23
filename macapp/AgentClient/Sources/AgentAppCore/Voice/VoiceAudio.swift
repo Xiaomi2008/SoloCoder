@@ -14,7 +14,8 @@ import Foundation
 /// Then the engine starts without it, `echoCancelling` is false, and the mic
 /// sends silence while the reply plays and for a moment after, so the agent
 /// does not hear itself; talking over it does nothing then, the voice bar's
-/// stop button stops it.
+/// stop button stops it. `muteWhileSpeaking` false keeps the mic open anyway,
+/// for headphones or a close mic.
 ///
 /// The mic is delivered as 16 kHz mono 16-bit PCM, what `/v1/listen` takes; the
 /// speech comes in as 24 kHz PCM from `/v1/tts`.
@@ -42,6 +43,13 @@ public final class VoiceAudio: @unchecked Sendable {
     public private(set) var echoCancelling = true
     /// Why echo cancellation is off.
     public private(set) var echoCancellingProblem: String?
+
+    private var _muteWhileSpeaking = true
+    /// Without echo cancellation, silence the mic while the reply plays.
+    public var muteWhileSpeaking: Bool {
+        get { lock.withLock { _muteWhileSpeaking } }
+        set { lock.withLock { _muteWhileSpeaking = newValue } }
+    }
 
     /// Mic audio, on the audio thread.
     public var onMic: (@Sendable (Data) -> Void)?
@@ -167,7 +175,7 @@ public final class VoiceAudio: @unchecked Sendable {
         }
         guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData else { return }
         let count = Int(out.frameLength) * 2
-        if !echoCancelling, lock.withLock({ queued > 0 || Date() < quietUntil }) {
+        if !echoCancelling, lock.withLock({ _muteWhileSpeaking && (queued > 0 || Date() < quietUntil) }) {
             // Silence rather than nothing: the server's clock keeps running.
             onMic?(Data(count: count))
             return
