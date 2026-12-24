@@ -423,3 +423,16 @@ private final class MicRoute: @unchecked Sendable {
         set { lock.withLock { _socket = newValue } }
     }
 }
+
+extension VoiceContext {
+    public static func text(_ transcript: Transcript) -> String {
+        text(said: transcript.turns.suffix(4).reversed().flatMap { turn in
+            ([turn.user].compactMap { $0 } + turn.lines).reversed().compactMap { line in
+                switch line.kind {
+                case .user(let text), .assistant(let text): return text
+                default: return nil
+                }
+            }
+        })
+    }
+}
