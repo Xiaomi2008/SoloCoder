@@ -1,9 +1,10 @@
 """A Mac for the iPhone app's tests: remote control on this machine only, with a
 scripted model, a harmless ``bash``, and nothing of the real ``~/.openagent``.
 
-    uv run python -m tests.phone_server [real]     # prints a pairing link
+    uv run python -m tests.phone_server [real|job]     # prints a pairing link
 
-With ``real`` the agent's own tools and models are used, in a scratch folder.
+With ``real`` the agent's own tools and models are used, in a scratch folder. With
+``job`` the script has more commands, one of which is asked about in any case.
 """
 
 from __future__ import annotations
@@ -33,12 +34,16 @@ async def main() -> None:
     project.mkdir()
     (project / "hello.py").write_text('def greet(name):\n    return "Hello " + nme\n')
     more = {}
+    mode = sys.argv[1:2]
     real = ConfigManager.CONFIG_FILE
     ConfigManager.CONFIG_FILE = home / "config.json"
     if sys.argv[1:] == ["real"]:
         shutil.copy(real, ConfigManager.CONFIG_FILE)
     else:
         script = [tool_turn("bash", {"command": "make test"}), text_turn("All green.")]
+        if mode == ["job"]:
+            commands = ("make", "make test", "rm -rf build", "make again")
+            script = [tool_turn("bash", {"command": c}) for c in commands] + [text_turn("All green.")]
         more = {"tools": [bash], "provider_factory": lambda ref: ScriptedStreamProvider(script), "discover_on_start": False}
     settings = ServiceSettings(
         socket_path=home / "a.sock", remote=True, remote_address="127.0.0.1", remote_port=0,

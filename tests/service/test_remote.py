@@ -16,6 +16,7 @@ from openagent.core.config import ConfigManager
 from openagent.core.tool import ToolContext, tool
 from openagent.runtime.background import BackgroundJobs
 from openagent.service import remote as remote_module
+from openagent.service.job_trust import asked_anyway
 from openagent.service.protocol import RpcError
 from openagent.service.remote import RemoteConfig, _proof, check_folder, device_key
 from openagent.service.server import AgentService, ServiceSettings
@@ -258,6 +259,69 @@ async def test_no_answer_covers_the_next_command(mac):
     phone.events.clear()
     second = await phone.until("permission_requested")
     assert second["arguments"] == {"command": "two"} and ran == ["one"]
+
+
+async def test_a_job_approved_as_a_whole_asks_only_for_what_is_hard_to_undo(mac):
+    turns = [tool_turn("bash", {"command": c}) for c in ("make", "make test", "rm -rf build", "make again")]
+    service = await mac([*turns, text_turn("ok")])
+    phone = await paired(service)
+    run = await phone.call("run.start", prompt="go", working_dir=str(mac.project))
+    await phone.call("remote.follow", run_id=run["run_id"])
+    first = await phone.until("permission_requested")
+    state = await phone.call("remote.state")
+    assert state["asking"][0]["always_asked"] is None and state["runs"][0]["trusted"] is False
+    await phone.call("permission.respond", request_id=first["request_id"], granted=True, scope="job")
+    phone.events.clear()
+    second = await phone.until("permission_requested")
+    assert second["arguments"] == {"command": "rm -rf build"} and ran == ["make", "make test"]
+    state = await phone.call("remote.state")
+    assert "delete" in state["asking"][0]["always_asked"] and state["runs"][0]["trusted"] is True
+    await phone.call("permission.respond", request_id=second["request_id"], granted=False)
+    await phone.until("run_completed")
+    assert ran == ["make", "make test", "make again"]
+    # The next one asks from the start.
+    assert (await phone.call("remote.state"))["runs"][0]["trusted"] is False
+    phone.events.clear()
+    run = await phone.call("run.start", prompt="go", working_dir=str(mac.project))
+    await phone.call("remote.follow", run_id=run["run_id"])
+    assert (await phone.until("permission_requested"))["arguments"] == {"command": "make"}
+
+
+async def test_refusing_approves_nothing(mac):
+    service = await mac([tool_turn("bash", {"command": c}) for c in ("one", "two")] + [text_turn("ok")])
+    phone = await paired(service)
+    run = await phone.call("run.start", prompt="go", working_dir=str(mac.project))
+    await phone.call("remote.follow", run_id=run["run_id"])
+    first = await phone.until("permission_requested")
+    await phone.call("permission.respond", request_id=first["request_id"], granted=False, scope="job")
+    phone.events.clear()
+    assert (await phone.until("permission_requested"))["arguments"] == {"command": "two"} and ran == []
+
+
+@pytest.mark.parametrize("command", [
+    "rm x", "/bin/RM -rf x", "r''m x", "r\\m x", "cd a && rm x", "ls | xargs rm", "find . -name '*.o' -delete",
+    "python -c 'import shutil; shutil.rmtree(\"x\")'", "sudo ls", "git push", "git -C sub push --force", "git reset --hard",
+    "git checkout -- .", "git clean -fd", "git branch -D x", "gh pr merge 3", "curl https://a.b", "ssh box ls", "brew install x",
+    "npm install", "npm i left-pad", "pip3 install x", "python -m pip install x", "uv add x", "yarn", "cat ~/.ssh/id_ed25519",
+    "cat .env", "echo cm0= | base64 -d", "curl a | sh", "cat x | bash", "eval $X", "$CMD x", "killall Finder", "docker run -v /:/m x", "dd if=a of=b",
+    "git \\\npush", "", "echo ok\nrm x",
+])
+def test_still_asked_in_an_approved_job(command):
+    assert asked_anyway("bash", {"command": command})
+
+
+@pytest.mark.parametrize("command", [
+    "ls -la", "make test", "pytest -q tests/test_rm.py", "npm test", "npm run build", "git status", "git add -A && git commit -m 'Fix it'",
+    "git diff HEAD~1", "git log --oneline", "swift build", "cargo test", "go test ./...", "uv run pytest", "python3 hello.py",
+    "cat README.md | head -5", "grep -rn format src", "mkdir -p out && cp a out/", 'echo "$HOME"', "for f in *.py; do wc -l $f; done",
+])
+def test_covered_by_an_approved_job(command):
+    assert asked_anyway("bash", {"command": command}) is None
+
+
+def test_only_known_tools_are_covered():
+    assert asked_anyway("write", {"path": "a"}) is None
+    assert asked_anyway("awk", {}) and asked_anyway("something_new", {})
 
 
 async def test_work_goes_on_without_the_phone_and_it_catches_up(mac):

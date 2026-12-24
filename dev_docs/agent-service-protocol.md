@@ -334,6 +334,15 @@ phone and 5 minutes. The device's key is `P(code, "device-key", S, C)`: neither 
 
 **What a phone's run may do.** Its `working_dir` is in a shared folder; the file tools
 stay inside it; there are no screen, app or browser tools; every edit and command is
-asked about, and no answer covers the next. An approved shell command is not
-confined. A lost connection cancels nothing; unpairing, turning it off, or taking
+asked about, and no answer covers the next, except as follows. An approved shell
+command is not confined. A lost connection cancels nothing; unpairing, turning it off, or taking
 the folder back does.
+
+**Approving a job.** `permission.respond` with `scope: "job"` grants that call and
+the run's later edits and commands, until the run ends; the next run asks again, also
+one that a finished background task starts. Some commands are still asked about: those
+that delete, run as administrator, push, reach another computer, install, touch keys,
+or hide what they run (`openagent/service/job_trust.py`). It is a net and not a wall, as a
+script can do any of these unseen. In `remote.state` a run has `trusted`, and an open
+question has `always_asked`: null, or why such an approval would not cover it. Any other
+`scope` from a phone means `once`.
