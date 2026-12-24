@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any
+from urllib.parse import urlsplit
 
 from openagent.core.logging import logger
 from openagent.provider.auth.broker import AuthBroker
@@ -240,6 +241,23 @@ BUILTIN_PROVIDERS: tuple[str, ...] = tuple(
 )
 
 
+def _with_v1(base_url: str, wire: WireAPI, local: bool) -> str:
+    """Add the ``/v1`` a hand-typed model server address left out.
+
+    Some servers list their models at both ``/models`` and ``/v1/models`` but
+    chat only at ``/v1/chat/completions``: the bare address filled the model
+    list, then every message got a 404. Only an address with no path at all is
+    completed, and only for a local or plain-http server: a few cloud APIs do
+    chat at the root.
+    """
+    if wire not in (WireAPI.OPENAI_CHAT, WireAPI.OPENAI_RESPONSES):
+        return base_url
+    parts = urlsplit(base_url)
+    if parts.path or parts.query or not (local or parts.scheme == "http"):
+        return base_url
+    return f"{base_url}/v1"
+
+
 def spec_from_config(entry: dict[str, Any]) -> EndpointSpec:
     """Build an endpoint from a user config entry.
 
@@ -262,6 +280,7 @@ def spec_from_config(entry: dict[str, Any]) -> EndpointSpec:
         raise ValueError(
             f"{name}: unknown wire_api {wire_name!r}; known: {', '.join(sorted(WIRE_APIS_BY_NAME))}"
         )
+    base_url = _with_v1(base_url, wire, bool(entry.get("local", False)))
     requires_key = entry.get("requires_key", True) is not False
     video = entry.get("video", False)
     video_models = frozenset(str(m) for m in video) if isinstance(video, list) else None
