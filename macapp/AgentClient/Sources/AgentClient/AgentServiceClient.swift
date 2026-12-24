@@ -152,6 +152,30 @@ public struct BackgroundTaskInfo: Decodable, Sendable, Equatable {
     public let elapsed: Double
 }
 
+/// Remote control as the service sees it: the switch, the door, the phones.
+public struct RemoteStatus: Decodable, Sendable, Equatable {
+    public struct Device: Decodable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let connected: Bool
+        /// A run it started is going, whether or not it is connected.
+        public let working: Bool
+    }
+
+    public let enabled: Bool
+    public let listening: Bool
+    /// Why it is on and not listening.
+    public let problem: String?
+    public let folders: [String]
+    public let devices: [Device]
+}
+
+/// What the QR code holds. Good for one phone, for `expiresIn` seconds.
+public struct RemotePairing: Decodable, Sendable, Equatable {
+    public let link: String
+    public let expiresIn: Double
+}
+
 public struct BackgroundTaskList: Decodable, Sendable, Equatable {
     public let sessionId: String
     public let tasks: [BackgroundTaskInfo]
@@ -785,6 +809,27 @@ public actor AgentServiceClient {
     public func setConfig(_ values: [String: JSONValue]) async throws -> JSONValue {
         let result = try await call("config.set", params: .object(["values": .object(values)]))
         return result.objectValue?["config"] ?? .object([:])
+    }
+
+    // ------------------------------------------------------------------ remote
+
+    public func remoteStatus() async throws -> RemoteStatus {
+        try decode(RemoteStatus.self, from: try await call("remote.status", params: nil))
+    }
+
+    public func configureRemote(enabled: Bool? = nil, folders: [String]? = nil) async throws -> RemoteStatus {
+        var params: [String: JSONValue] = [:]
+        if let enabled { params["enabled"] = .bool(enabled) }
+        if let folders { params["folders"] = .array(folders.map(JSONValue.string)) }
+        return try decode(RemoteStatus.self, from: try await call("remote.configure", params: .object(params)))
+    }
+
+    public func pairRemote() async throws -> RemotePairing {
+        try decode(RemotePairing.self, from: try await call("remote.pair", params: nil))
+    }
+
+    public func unpairRemote(_ device: String) async throws -> RemoteStatus {
+        try decode(RemoteStatus.self, from: try await call("remote.unpair", params: .object(["device_id": .string(device)])))
     }
 
     // ------------------------------------------------------------------ plumbing

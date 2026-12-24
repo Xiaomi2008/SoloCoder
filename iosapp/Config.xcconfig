@@ -1,0 +1,2 @@
+// Your Apple developer team, in a file git ignores: DEVELOPMENT_TEAM = XXXXXXXXXX
+#include? "Team.xcconfig"

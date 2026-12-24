@@ -128,6 +128,15 @@ class ServiceSettings:
     #: Probe the local and LAN model servers at startup, so the app's picker is
     #: populated before the first call. Tests turn this off.
     discover_on_start: bool = True
+    #: Serve paired phones too, when their owner has turned that on (``remote.py``).
+    #: The Mac app asks for it; another ``serve`` must not open a door by itself.
+    remote: bool = False
+    #: Where they connect. None is this Mac's Tailscale address; tests
+    #: name one.
+    remote_address: str | None = None
+    remote_port: int = 47823
+    #: Keeps the phones' keys. None is the Keychain.
+    remote_store: Any = None
 
 
 def _voice_note() -> str:
@@ -190,6 +199,9 @@ class _FrameRelay:
 class Connection:
     """One client on one socket."""
 
+    #: True for a paired phone (``remote.RemoteConnection``).
+    remote = False
+
     def __init__(self, service: "AgentService", reader: asyncio.StreamReader, writer) -> None:
         self.service = service
         self._reader = reader
@@ -202,6 +214,21 @@ class Connection:
         #: The run each pending permission request belongs to.
         self.pending_runs: dict[str, str] = {}
         self.peer = ""
+
+    # ------------------------------------------------------- what its runs may do
+
+    def run_roots(self) -> tuple[str, ...]:
+        return self.service.settings.roots
+
+    def run_mode(self, wanted: Any) -> Any:
+        return wanted
+
+    def run_scope(self, mode: str) -> bool:
+        """Whether the file tools are held to the working directory."""
+        return mode == "allow_all"
+
+    def run_gate(self, mode: str) -> Any:
+        return gate_for_mode(mode, callback=self.ask_permission)  # type: ignore[arg-type]
 
     # ---------------------------------------------------------------- writing
 
@@ -328,18 +355,21 @@ class Connection:
 
     # ---------------------------------------------------------------- closing
 
-    async def shutdown(self) -> None:
-        self.deny_pending("client disconnected")
+    async def end_runs(self, reason: str) -> None:
+        self.deny_pending(reason)
         self.service.drop_background(self)
         for run in list(self.runs.values()):
             if run.active and run.task is not None:
-                run.runner.cancel("client disconnected")
+                run.runner.cancel(reason)
                 run.task.cancel()
                 try:
                     await run.task
                 except (asyncio.CancelledError, Exception):
                     pass
         self.runs.clear()
+
+    async def shutdown(self) -> None:
+        await self.end_runs("client disconnected")
         self._writer.close()
         try:
             await self._writer.wait_closed()
@@ -391,6 +421,8 @@ class AgentService:
         self._device_lock = asyncio.Lock()
         #: Models whose server refused an image: their runs send none.
         self._blind_models: set[str] = set()
+        #: The ``RemoteHost``, when this service has one.
+        self.remote: Any = None
 
     @property
     def active_connections(self) -> int:
@@ -416,6 +448,11 @@ class AgentService:
         server = await asyncio.start_unix_server(self._on_connection, path=str(path))
         path.chmod(0o600)  # the socket file is the credential
         self._server = server
+        if self.settings.remote:
+            from openagent.service.remote import RemoteHost
+
+            self.remote = RemoteHost(self, self.settings.remote_store)
+            await self.remote.start()
         # Warm the catalog: a user-added model server only enters it through
         # discovery, and the app's model picker should not have to ask first.
         if self.settings.discover_on_start:
@@ -438,6 +475,9 @@ class AgentService:
         # cleared it awaits ``wait_closed()`` on ``None`` — so the check and the
         # use have to be one step, and the second caller's unlink is a no-op.
         server, self._server = self._server, None
+        remote, self.remote = self.remote, None
+        if remote is not None:
+            await remote.stop()
         if server is not None:
             server.close()
             # ``Server.wait_closed()`` waits for connection handlers to finish,
@@ -553,16 +593,16 @@ class AgentService:
     # --------------------------------------------------------------- dispatch
 
     async def handle(self, conn: Connection, req: RpcRequest) -> dict[str, Any]:
-        handler = self._handlers().get(req.method)
+        handler = self.handlers().get(req.method)
         if handler is None:
             raise RpcError(
                 ErrorCode.METHOD_NOT_FOUND,
                 f"unknown method {req.method!r}",
-                {"known": sorted(str(m) for m in self._handlers())},
+                {"known": sorted(str(m) for m in self.handlers())},
             )
         return await handler(conn, req.params)
 
-    def _handlers(self) -> dict[str, Callable]:
+    def handlers(self) -> dict[str, Callable]:
         return {
             Method.HELLO: self._hello,
             Method.PING: self._ping,
@@ -590,6 +630,10 @@ class AgentService:
             Method.BROWSER_SHOW: self._browser_show,
             Method.BACKGROUND_LIST: self._background_list,
             Method.BACKGROUND_CANCEL: self._background_cancel,
+            Method.REMOTE_STATUS: self._remote_status,
+            Method.REMOTE_CONFIGURE: self._remote_configure,
+            Method.REMOTE_PAIR: self._remote_pair,
+            Method.REMOTE_UNPAIR: self._remote_unpair,
         }
 
     # ---------------------------------------------------------- handshake/liveness
@@ -619,7 +663,7 @@ class AgentService:
             "min_protocol_version": MIN_PROTOCOL_VERSION,
             "server": SERVER_NAME,
             "server_version": SERVER_VERSION,
-            "methods": sorted(str(m) for m in self._handlers()),
+            "methods": sorted(str(m) for m in self.handlers()),
             "events": event_names(),
             # A client treats the union of its own terminal set and this one as
             # terminal. Without it, a terminal event added in a later protocol
@@ -632,7 +676,29 @@ class AgentService:
     async def _ping(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
         return {"pong": True, "server_time": time.time()}
 
+    # ------------------------------------------------------------------ remote
+
+    def _remote(self) -> Any:
+        if self.remote is None:
+            raise RpcError(ErrorCode.NOT_IMPLEMENTED, "this service was started without --remote")
+        return self.remote
+
+    async def _remote_status(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
+        return self._remote().status()
+
+    async def _remote_configure(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
+        return await self._remote().configure(params)
+
+    async def _remote_pair(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
+        return self._remote().pair()
+
+    async def _remote_unpair(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
+        return await self._remote().unpair(params)
+
     # -------------------------------------------------------------------- runs
+
+    def session_busy(self, session_id: str) -> bool:
+        return session_id in self._live
 
     async def _run_start(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
         # The callback after a background task. Racing the person's own prompt is
@@ -649,9 +715,9 @@ class AgentService:
         elif not isinstance(prompt, str) or not prompt.strip():
             raise RpcError(ErrorCode.INVALID_PARAMS, "prompt is required and must be text")
 
-        working_dir = validate_working_dir(params.get("working_dir"), self.settings.roots)
+        working_dir = validate_working_dir(params.get("working_dir"), conn.run_roots())
 
-        mode = params.get("permission_mode", "ask")
+        mode = conn.run_mode(params.get("permission_mode", "ask"))
         if mode not in PERMISSION_MODES:
             raise RpcError(
                 ErrorCode.INVALID_PARAMS,
@@ -717,10 +783,10 @@ class AgentService:
             runner = AgentRunner(
                 provider,
                 session=session,
-                tools=self._tools(ref),
+                tools=self._tools(ref, devices=not conn.remote),
                 tool_context=ToolContext(
                     working_dir=str(working_dir),
-                    enforce_scope=(mode == "allow_all"),
+                    enforce_scope=conn.run_scope(mode),
                     outputs_dir=str(sessions.outputs_dir(session_id)),
                     background=background,
                 ),
@@ -730,7 +796,7 @@ class AgentService:
                 vision=ref.key not in self._blind_models,
                 video=ref.caps.video,
                 max_turns=max_turns,
-                permission_gate=gate_for_mode(mode, callback=conn.ask_permission),  # type: ignore[arg-type]
+                permission_gate=conn.run_gate(mode),
                 reasoning_effort=reasoning_effort,
                 context_window=ref.caps.context_window or None,
                 max_output_tokens=ref.caps.max_output_tokens or None,
@@ -753,7 +819,7 @@ class AgentService:
         conn.runs[run_id] = run
         # Set before create_task, which copies the context.
         session_task_manager.set(self._todos.setdefault(session_id, TaskManager()))
-        if self.settings.browser_use:
+        if self.settings.browser_use and not conn.remote:
             from openagent.tools import browser
 
             # Set before create_task, which copies the context: the limits and
@@ -905,8 +971,8 @@ class AgentService:
                 f"permission_mode must be one of {', '.join(PERMISSION_MODES)}",
                 {"permission_mode": mode},
             )
-        run.runner.permission_gate = gate_for_mode(mode, callback=conn.ask_permission)  # type: ignore[arg-type]
-        run.runner.tool_context.enforce_scope = mode == "allow_all"
+        run.runner.permission_gate = conn.run_gate(mode)
+        run.runner.tool_context.enforce_scope = conn.run_scope(mode)
         return {
             "run_id": run.run_id,
             "permission_mode": mode,
@@ -1219,7 +1285,8 @@ class AgentService:
 
     # ------------------------------------------------------------------ tools
 
-    def _tools(self, ref: Any = None) -> list[Callable[..., Any]]:
+    def _tools(self, ref: Any = None, *, devices: bool = True) -> list[Callable[..., Any]]:
+        """``devices`` false leaves out the screen, other apps and the browser."""
         if self.settings.tools is not None:
             return list(self.settings.tools)
         from openagent.apps.solocoder.agent import build_solocoder_tools
@@ -1227,11 +1294,11 @@ class AgentService:
         # local models pay for every tool schema in prefill time on each new conversation
         local = bool(getattr(ref, "is_local", False))
         return build_solocoder_tools(
-            computer_use=self.settings.computer_use,
+            computer_use=devices and self.settings.computer_use,
             notebooks=not local,
-            browser_use=self.settings.browser_use,
+            browser_use=devices and self.settings.browser_use,
             git=not local,
-            desktop_use=self.settings.desktop_use,
+            desktop_use=devices and self.settings.desktop_use,
             video=bool(getattr(getattr(ref, "caps", None), "video", False)),
         )
 

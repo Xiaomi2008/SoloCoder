@@ -373,6 +373,10 @@ func liveSession(
         "a call before hello is rejected"
     )
     checks.expect(
+        await refused(.notImplemented) { _ = try await client.remoteStatus() },
+        "a service started without --remote has no remote control"
+    )
+    checks.expect(
         refusedSync(.methodNotFound) { try RawProbe(path: socketPath).call(afterHello: "no.such.method") },
         "an unknown method is method-not-found"
     )

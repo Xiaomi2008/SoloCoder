@@ -58,6 +58,12 @@ the views, and a screenshot harness can import *it* — the pixels are still the
 only thing no automated check reaches, and `ui-preview` is how they get looked
 at.
 
+## iPhone remote control
+
+Settings → iPhone remote control lets a paired iPhone ([`iosapp/`](../iosapp/README.md)) start and
+approve work here, over Tailscale. Off by default. The service does it
+(`openagent/service/remote.py`); `RemoteControlForm` is the switch, the folders and the code.
+
 ## Voice mode
 
 The mic button in the composer (⇧⌘V) makes the session hands-free: talk, pause,
