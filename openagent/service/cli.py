@@ -101,6 +101,11 @@ def add_subcommands(subparsers: Any) -> None:
         default=None,
         help="the browser to drive: Playwright's Chromium (default) or your installed Google Chrome",
     )
+    sp.add_argument(
+        "--remote",
+        action="store_true",
+        help="serve paired phones over Tailscale, if turned on in the Mac app's settings",
+    )
     sp.add_argument("--quiet", action="store_true", help="do not print the startup banner")
     sp.set_defaults(handler=handle_serve)
 
@@ -138,6 +143,7 @@ async def handle_serve(args: argparse.Namespace) -> int:
         desktop_use=args.desktop_use,
         browser_profile=args.browser_profile,
         browser_channel=args.browser_channel,
+        remote=args.remote,
     )
     service = await serve(settings)
     # A sidecar whose app was killed must not keep serving. The parent holds a

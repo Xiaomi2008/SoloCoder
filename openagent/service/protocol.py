@@ -97,6 +97,18 @@ class Method(StrEnum):
     BROWSER_SHOW = "browser.show"
     BACKGROUND_LIST = "background.list"
     BACKGROUND_CANCEL = "background.cancel"
+    # The Mac's side of remote control.
+    REMOTE_STATUS = "remote.status"
+    REMOTE_CONFIGURE = "remote.configure"
+    REMOTE_PAIR = "remote.pair"
+    REMOTE_UNPAIR = "remote.unpair"
+
+
+class PhoneMethod(StrEnum):
+    """Served to a paired phone only, beside its share of ``Method``."""
+
+    STATE = "remote.state"
+    FOLLOW = "remote.follow"
 
 
 class ErrorCode:
@@ -491,6 +503,7 @@ __all__ = [
     "RpcRequest",
     "RpcResponse",
     "SERVER_NAME",
+    "PhoneMethod",
     "TERMINAL_EVENT_TYPES",
     "as_request",
     "as_response",

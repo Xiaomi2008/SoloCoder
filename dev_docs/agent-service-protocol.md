@@ -13,8 +13,9 @@ matches this document; the Swift package replays the same JSON fixtures.
 
 ## 1. Transport
 
-- **Unix domain socket**, one process, one user. No TCP, no auth layer — the
-  socket file is the credential (`0600`, owner-only).
+- **Unix domain socket**, one process, one user. No auth layer — the
+  socket file is the credential (`0600`, owner-only). A paired phone has its
+  own, authenticated TCP listener: §9.
 - **NDJSON framing**: one JSON object per line, `\n` terminated, UTF-8, no
   embedded raw newlines (JSON escapes them). Max frame **8 MiB**
   (`MAX_FRAME_BYTES`); a larger frame is a protocol error and closes the
@@ -287,10 +288,52 @@ written with `decodeIfPresent`.
 
 ## 8. Deliberate limits (v1)
 
-- **No mid-run resume.** Reconnect = `session.load` + a new `run.start`. A
-  durable event journal is a real feature, not a patch.
+- **No mid-run resume** on the Unix socket. Reconnect = `session.load` + a new
+  `run.start`. A paired phone can resume (§9), while the service lives.
 - **No multi-tenancy.** One user, one socket, one engine.
 - **`auth.login` stays in the CLI** — an OAuth loopback browser flow cannot be
   driven from a socket client.
 - **Cancellation is cooperative** at turn and tool boundaries; a blocked
   provider call is cancelled when it returns.
+
+## 9. Remote control (`openagent/service/remote.py`)
+
+A paired iPhone (`iosapp/`) drives runs on the Mac. Only a service started with
+`serve --remote` can do it, and only once its owner has turned it on.
+
+**Listener.** TCP port 47823 on the Mac's Tailscale address and no other.
+WireGuard encrypts it; the handshake below authenticates it. It follows the
+address when Tailscale comes and goes.
+
+**The Mac's calls**, on the Unix socket: `remote.status`,
+`remote.configure {enabled?, folders?}`, `remote.pair` → `{link, expires_in}`,
+`remote.unpair {device_id}`. The switch, folders and device names are in
+`~/.openagent/remote.json`; keys are in the Keychain.
+
+**Handshake**, one JSON line each. `P(key, a, b, …)` is HMAC-SHA256, in hex, over
+the parts, each with its UTF-8 length before it as 4 bytes, big-endian.
+
+1. Mac: `{"server": "solocoder-remote", "version": 1, "nonce": S}`
+2. Phone, paired: `{"nonce": C, "device": D, "proof": P(key, "phone", S, C, D)}`,
+   or pairing: `{"nonce": C, "name": N, "proof": P(code, "pair", S, C, N)}`
+3. Mac: `{"device": D, "mac": name, "proof": P(key, "mac", C, S, D)}`, or
+   `{"error": "not_paired" | "pairing_expired"}` and the socket closes.
+
+The code is 32 random bytes in the QR (`solocoder://pair?h=&p=&c=&n=`), good for one
+phone and 5 minutes. The device's key is `P(code, "device-key", S, C)`: neither is sent.
+
+**After it**, the framing and envelope of §1, with no `hello`, for `ping`,
+`run.start`, `run.cancel`, `run.steer`, `permission.respond`, `model.list`,
+`session.list`, `session.load`, and two of its own:
+
+- `remote.state` → `{mac, folders, runs, asking}`; also sent as a notification
+  whenever it changes.
+- `remote.follow {run_id, after}` → `{missed, last_seq}`: the run's events past
+  number `after`, then the rest live. Each event has a `seq`, from 1 in each run.
+  `missed` counts those no longer kept (8 MiB a run, 20 finished runs).
+
+**What a phone's run may do.** Its `working_dir` is in a shared folder; the file tools
+stay inside it; there are no screen, app or browser tools; every edit and command is
+asked about, and no answer covers the next. An approved shell command is not
+confined. A lost connection cancels nothing; unpairing, turning it off, or taking
+the folder back does.

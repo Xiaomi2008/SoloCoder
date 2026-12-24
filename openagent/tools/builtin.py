@@ -293,7 +293,10 @@ def glob(pattern: str, path: str | None = None, max_results: int = 100, tool_con
 
     try:
         results = [
-            str(match.resolve()) for match in base.glob(pattern) if match.is_file()
+            str(match.resolve())
+            for match in base.glob(pattern)
+            # A pattern can climb out with "..", and a link can point out.
+            if match.is_file() and (not ctx.enforce_scope or ctx.contains(match))
         ]
 
         # Sort and limit results
@@ -354,6 +357,7 @@ def grep(
                     p.is_file()
                     and not p.name.startswith(".")
                     and p.suffix not in {".pyc", ".class", ".bin"}
+                    and (not ctx.enforce_scope or ctx.contains(p))
                 ):
                     files_to_search.append(p)
 
