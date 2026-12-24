@@ -1286,6 +1286,34 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// Remote control: nil until the service has answered.
+    @Published public private(set) var remote: RemoteStatus?
+
+    /// One call about remote control; its answer is the new status. Returns
+    /// what went wrong.
+    @discardableResult
+    public func remote(
+        _ change: @MainActor (AgentServiceClient) async throws -> RemoteStatus = { try await $0.remoteStatus() }
+    ) async -> String? {
+        guard let client else { return SendBlock.notConnected.reason }
+        do {
+            let status = try await change(client)
+            if status != remote { remote = status }
+            return nil
+        } catch {
+            return Self.describe(error)
+        }
+    }
+
+    public func pairPhone() async -> (link: String?, error: String?) {
+        guard let client else { return (nil, SendBlock.notConnected.reason) }
+        do {
+            return (try await client.pairRemote().link, nil)
+        } catch {
+            return (nil, Self.describe(error))
+        }
+    }
+
     public func refreshAuth() async {
         guard let client else { return }
         do {

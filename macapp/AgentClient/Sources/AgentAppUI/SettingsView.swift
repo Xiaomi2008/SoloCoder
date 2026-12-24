@@ -197,6 +197,10 @@ public struct SettingsView: View {
                     VoiceServerForm()
                 }
 
+                SettingsSection(title: "iPhone remote control") {
+                    RemoteControlForm()
+                }
+
                 SettingsSection(title: "Add a model server") {
                     VStack(alignment: .leading, spacing: 10) {
                         Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {

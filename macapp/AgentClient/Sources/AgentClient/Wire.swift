@@ -14,6 +14,7 @@ public enum Wire {
     public static let methods: Set<String> = [
         "auth.login", "auth.logout", "auth.set_key", "auth.status",
         "background.cancel", "background.list",
+        "remote.configure", "remote.pair", "remote.status", "remote.unpair",
         "browser.show",
         "config.get", "config.set",
         "hello",

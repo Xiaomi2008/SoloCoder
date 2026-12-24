@@ -159,6 +159,8 @@ public final class Sidecar {
         // A session working out of sight can wait a while for its approval: the
         // sidebar shows the request, and the default minute would refuse it first.
         arguments += ["--permission-timeout", "3600"]
+        // Allows remote control; the switch in Settings is what turns it on.
+        arguments.append("--remote")
         if computerUse {
             arguments.append("--computer-use")
         }
