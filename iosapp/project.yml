@@ -6,19 +6,30 @@ configFiles: {Debug: Config.xcconfig, Release: Config.xcconfig}
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.2.0"
+    MARKETING_VERSION: "0.3.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
 targets:
   SoloCoder:
     type: application
     platform: iOS
-    sources: [Sources, Assets.xcassets]
+    sources:
+      - Sources
+      - Assets.xcassets
+      # Voice mode's rules, the Mac app's own.
+      - {path: ../macapp/AgentClient/Sources/AgentAppCore/Voice/VoiceTurns.swift, group: Shared}
+      - {path: ../macapp/AgentClient/Sources/AgentAppCore/Voice/VoiceContext.swift, group: Shared}
+      - {path: ../macapp/AgentClient/Sources/AgentAppCore/Voice/OwnVoice.swift, group: Shared}
+      - {path: ../macapp/AgentClient/Sources/AgentAppCore/Voice/SpeechPieces.swift, group: Shared}
+      - {path: ../macapp/AgentClient/Sources/AgentAppCore/Voice/SpokenSentences.swift, group: Shared}
+      - {path: ../macapp/AgentClient/Sources/ObjCExceptions/ObjCExceptions.m, group: Shared}
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.solocoder.ios
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../macapp/AgentClient/Sources/ObjCExceptions/include
+        SWIFT_OBJC_BRIDGING_HEADER: ../macapp/AgentClient/Sources/ObjCExceptions/include/ObjCExceptions.h
     info:
       path: Info.plist
       properties:
@@ -30,8 +41,14 @@ targets:
         "UISupportedInterfaceOrientations~ipad": [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         NSLocalNetworkUsageDescription: SoloCoder can talk to a model server on your own network.
         NSCameraUsageDescription: SoloCoder reads the pairing code on your Mac's screen.
+        NSMicrophoneUsageDescription: In voice mode, what you say goes to your own speech server.
         NSFaceIDUsageDescription: SoloCoder checks that it is you before a command runs on your Mac.
-        NSAppTransportSecurity: {NSAllowsLocalNetworking: true}
+        # The speech server speaks plain WebSockets; Tailscale encrypts what goes to these.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net: {NSIncludesSubdomains: true, NSExceptionAllowsInsecureHTTPLoads: true}
+            100.64.0.0/10: {NSExceptionAllowsInsecureHTTPLoads: true}
   SoloCoderTests:
     type: bundle.unit-test
     platform: iOS

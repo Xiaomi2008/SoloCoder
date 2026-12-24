@@ -37,6 +37,11 @@ final class Store: ObservableObject {
     @Published private(set) var answering: UUID?
     @Published private(set) var loadingModel = false
 
+    /// Voice mode listens to the answer here, and asks for one to be read aloud.
+    var onReply: ((SpokenReply) -> Void)?
+    /// Said while an answer was being written: it goes out once that one has stopped.
+    private var saidNext: [String] = []
+
     private let folder: URL
     private var run: Task<Void, Never>?
 
@@ -99,10 +104,22 @@ final class Store: ObservableObject {
 
     func stop() { run?.cancel() }
 
+    /// Something said in voice mode. It takes the place of an answer in progress.
+    func say(_ text: String) {
+        guard answering != nil else { return send(text, images: []) }
+        saidNext.append(text)
+        stop()
+    }
+
+    /// Lately said, the latest first.
+    var said: [String] { (conversation?.messages ?? []).suffix(8).reversed().map(\.text).filter { !$0.isEmpty } }
+
     private func answer(_ id: UUID) {
         guard let messages = conversations.first(where: { $0.id == id })?.messages, !messages.isEmpty else { return }
         answering = id
         loadingModel = false
+        onReply?(.started)
+        let system = onReply == nil ? nil : SpokenReply.note
         change(id) { $0.messages.append(Message(role: .assistant, text: "")) }
         save(id)
         let model = model, effort = chosen?.efforts.contains(effort) == true ? effort : nil
@@ -115,12 +132,12 @@ final class Store: ObservableObject {
             do {
                 // An answer that failed with nothing said is no part of the conversation.
                 let asked = messages.filter { $0.role == .user || !$0.text.isEmpty }
-                for try await event in try ServerClient.current().chat(model: model, effort: effort, messages: asked) {
+                for try await event in try ServerClient.current().chat(model: model, effort: effort, messages: asked, system: system) {
                     guard let self else { return }
                     switch event {
                     case .waiting: self.loadingModel = true
                     case .thinking(let t): self.loadingModel = false; self.changeAnswer(id) { $0.thinking += t }
-                    case .text(let t): self.loadingModel = false; self.changeAnswer(id) { $0.text += t }
+                    case .text(let t): self.loadingModel = false; self.changeAnswer(id) { $0.text += t }; self.onReply?(.text(t))
                     case .cutShort: problem = "The answer reached its length limit."
                     }
                 }
@@ -134,6 +151,12 @@ final class Store: ObservableObject {
                 self.loadingModel = false
                 self.run = nil
                 self.save(id)
+                self.onReply?(.ended)
+                if !self.saidNext.isEmpty {
+                    let text = self.saidNext.joined(separator: " ")
+                    self.saidNext = []
+                    if self.onReply != nil { self.say(text) }
+                }
             }
             UIApplication.shared.endBackgroundTask(background)
         }

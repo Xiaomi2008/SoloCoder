@@ -122,10 +122,16 @@ struct Ask: Identifiable, Equatable {
     let parts: [Part]
     /// Anything but a change to a file asks for Face ID as well.
     let needsFace: Bool
+    /// Why approving the whole job would not cover this; nil when it would.
+    let alwaysAsked: String?
+    /// The Mac can approve a whole job; an older SoloCoder there cannot.
+    let offersJob: Bool
 
     init?(_ json: JSON) {
         guard let id = json["request_id"] as? String, let run = json["run_id"] as? String, let tool = json["tool_name"] as? String else { return nil }
         (self.id, self.run, self.tool) = (id, run, tool)
+        alwaysAsked = json["always_asked"] as? String
+        offersJob = json["always_asked"] is NSNull
         needsFace = !["write", "edit", "notebook_edit"].contains(tool)
         let arguments = json["arguments"] as? JSON ?? [:]
         let first = ["command", "path", "message", "find", "replace", "content", "new_source"]

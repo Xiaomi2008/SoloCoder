@@ -41,11 +41,45 @@ final class MacUITests: XCTestCase {
             shot("4 after \(i)")
             if app.staticTexts["Working…"].exists == false && !approve.exists { break }
         }
-        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 120))
+        XCTAssertTrue(app.buttons["Voice mode"].waitForExistence(timeout: 120))
         sleep(3)
         shot("5 done")
         app.navigationBars.buttons.firstMatch.tap()
         sleep(2)
         shot("6 list after")
+    }
+
+    /// `phone_server.py job`: approved as a whole, and asked all the same before it deletes.
+    @MainActor
+    func testAJobApprovedAsAWhole() throws {
+        guard let link = ProcessInfo.processInfo.environment["JOB_PAIRING_LINK"] else { throw XCTSkip("no Mac to talk to") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        func shot(_ name: String) {
+            let a = XCTAttachment(screenshot: app.screenshot())
+            (a.name, a.lifetime) = (name, .keepAlways)
+            add(a)
+        }
+        app.launchEnvironment["APP_PAIRING_LINK"] = link
+        app.launchArguments = ["-tab", "mac", "-server", "example.invalid"]
+        app.launch()
+        XCTAssertTrue(app.buttons["New job"].waitForExistence(timeout: 20))
+        app.buttons["New job"].tap()
+        let field = app.textViews.firstMatch.waitForExistence(timeout: 5) ? app.textViews.firstMatch : app.textFields.firstMatch
+        field.tap()
+        field.typeText("Build it")
+        app.buttons["Send"].tap()
+        let job = app.buttons["Approve for this job"]
+        XCTAssertTrue(job.waitForExistence(timeout: 20))
+        sleep(1)
+        shot("ask")
+        job.tap()
+        XCTAssertTrue(app.staticTexts["rm -rf build"].waitForExistence(timeout: 30))
+        sleep(1)
+        shot("still asks")
+        XCTAssertFalse(job.exists)
+        app.buttons["Refuse"].tap()
+        XCTAssertTrue(app.buttons["Voice mode"].waitForExistence(timeout: 20))
+        shot("done")
     }
 }
