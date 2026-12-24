@@ -1,0 +1,51 @@
+import XCTest
+
+/// By hand on the screens, against `tests/phone_server.py real`: a job with a real model.
+/// The simulator needs Face ID enrolled.
+final class MacUITests: XCTestCase {
+    @MainActor
+    func testAJobByHand() throws {
+        guard let link = ProcessInfo.processInfo.environment["REAL_PAIRING_LINK"] else { throw XCTSkip("no Mac to talk to") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        func shot(_ name: String) {
+            let a = XCTAttachment(screenshot: app.screenshot())
+            (a.name, a.lifetime) = (name, .keepAlways)
+            add(a)
+        }
+        app.launchEnvironment["APP_PAIRING_LINK"] = link
+        app.launchArguments = ["-tab", "mac", "-server", "example.invalid"]
+        app.launch()
+        XCTAssertTrue(app.buttons["New job"].waitForExistence(timeout: 20))
+        shot("1 list")
+        app.buttons["New job"].tap()
+        let field = app.textViews.firstMatch.waitForExistence(timeout: 5) ? app.textViews.firstMatch : app.textFields.firstMatch
+        shot("2 new job")
+        field.tap()
+        field.typeText("Fix the bug in hello.py with the edit tool, then run: python3 -c \"import hello; print(hello.greet('Ann'))\"")
+        app.buttons["Send"].tap()
+
+        let approve = app.buttons["Approve"]
+        for i in 1...6 {
+            guard approve.waitForExistence(timeout: 150) else { break }
+            shot("3 ask \(i)")
+            if i == 1 {  // the phone goes away and comes back
+                XCUIDevice.shared.press(.home)
+                sleep(3)
+                app.activate()
+                XCTAssertTrue(approve.waitForExistence(timeout: 20))
+            }
+            for _ in 0..<20 where !approve.isEnabled { usleep(300_000) }
+            approve.tap()
+            sleep(4)
+            shot("4 after \(i)")
+            if app.staticTexts["Working…"].exists == false && !approve.exists { break }
+        }
+        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 120))
+        sleep(3)
+        shot("5 done")
+        app.navigationBars.buttons.firstMatch.tap()
+        sleep(2)
+        shot("6 list after")
+    }
+}

@@ -1,0 +1,372 @@
+import AVFoundation
+import SwiftUI
+import VisionKit
+
+/// The Mac's tab: what waits for an answer, what is going, and what was done.
+struct MacView: View {
+    @EnvironmentObject var mac: MacStore
+    @State private var path: [JobRoute] = []
+    @State private var scanning = false
+    @State private var forgetting = false
+
+    enum JobRoute: Hashable { case new, session(String) }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            Group { if mac.status == .unpaired { unpaired } else { list } }
+                .navigationTitle(mac.mac?.name ?? "My Mac").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if mac.status != .unpaired {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Menu("Options", systemImage: "ellipsis.circle") {
+                                Button("Forget this Mac", systemImage: "trash", role: .destructive) { forgetting = true }
+                            }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("New job", systemImage: "square.and.pencil") { path = [.new] }
+                                .disabled(mac.status != .connected || mac.folders.isEmpty)
+                        }
+                    }
+                }
+                .navigationDestination(for: JobRoute.self) { route in
+                    if case .session(let id) = route { JobView(session: id) } else { JobView(session: nil) }
+                }
+                .confirmationDialog("Forget this Mac?", isPresented: $forgetting, titleVisibility: .visible) {
+                    Button("Forget", role: .destructive) { path = []; mac.forget() }
+                } message: { Text("To pair again you need a new code from the Mac. Also unpair this phone there, in Settings.") }
+        }
+        .sheet(isPresented: $scanning) { PairView() }
+        .alert("My Mac", isPresented: Binding(get: { mac.problem != nil }, set: { if !$0 { mac.problem = nil } })) {
+            Button("OK") {}
+        } message: { Text(mac.problem ?? "") }
+    }
+
+    private var unpaired: some View {
+        ContentUnavailableView {
+            Label("Work on your Mac from here", systemImage: "desktopcomputer")
+        } description: {
+            Text("SoloCoder on your Mac does the work. You ask, watch, and approve from the phone.\n\nOn the Mac, open SoloCoder's Settings, turn on iPhone remote control, and choose Pair an iPhone.")
+        } actions: {
+            Button("Scan the code") { scanning = true }.buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var list: some View {
+        List {
+            if case .failed(let why) = mac.status {
+                Section {
+                    Label(why, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
+                    Button("Try again") { mac.retry() }
+                }
+            } else if mac.status == .connecting {
+                HStack(spacing: 10) { ProgressView(); Text("Connecting to your Mac…").foregroundStyle(.secondary) }
+            } else if mac.folders.isEmpty {
+                Text("No folders are shared with this phone. Add one on the Mac, in SoloCoder's Settings.").foregroundStyle(.secondary)
+            }
+            let going = mac.runs.filter(\.working)
+            if !going.isEmpty {
+                Section("Working") {
+                    ForEach(going) { run in
+                        NavigationLink(value: JobRoute.session(run.session)) {
+                            HStack(spacing: 12) {
+                                if mac.asks.contains(where: { $0.run == run.id }) {
+                                    Image(systemName: "hand.raised.fill").foregroundStyle(.orange).accessibilityLabel("Needs your answer")
+                                } else {
+                                    ProgressView()
+                                }
+                                row(mac.title(run.session), URL(filePath: run.folder).lastPathComponent)
+                            }
+                        }
+                    }
+                }
+            }
+            let done = mac.saved.filter { s in !going.contains { $0.session == s.id } }
+            if !done.isEmpty {
+                Section("Chats on your Mac") {
+                    ForEach(done) { s in
+                        NavigationLink(value: JobRoute.session(s.id)) { row(s.title, s.updated.formatted(.relative(presentation: .named))) }
+                    }
+                }
+            }
+        }
+        .refreshable { await mac.refresh() }
+        .overlay {
+            if mac.status == .connected, !mac.folders.isEmpty, mac.runs.allSatisfy({ !$0.working }), mac.saved.isEmpty {
+                ContentUnavailableView {
+                    Label("Nothing here yet", systemImage: "desktopcomputer")
+                } description: {
+                    Text("Ask SoloCoder on your Mac to do something.")
+                } actions: {
+                    Button("Start a job") { path = [.new] }.buttonStyle(.borderedProminent)
+                }
+            }
+        }
+    }
+
+    private func row(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).lineLimit(1)
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct JobView: View {
+    @EnvironmentObject var mac: MacStore
+    /// Nil until a new job's first request is sent.
+    @State var session: String?
+    @State private var text = ""
+    @State private var sending = false
+
+    private var run: MacStore.Run? { mac.working(session) }
+    private var ask: Ask? { mac.asks.first { a in mac.runs.contains { $0.id == a.run && $0.session == session } } }
+
+    var body: some View {
+        let steps = session.flatMap { mac.jobs[$0]?.steps } ?? []
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                ForEach(steps) { StepView(step: $0) }
+                if run != nil, ask == nil {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Working…").font(.footnote).foregroundStyle(.secondary) }
+                }
+            }
+            .padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.bottom)
+        .scrollDismissesKeyboard(.interactively)
+        .overlay {
+            if steps.isEmpty {
+                if session == nil {
+                    ContentUnavailableView("What should it do?", systemImage: "hammer", description: Text("It works on your Mac and asks you before every change and command."))
+                } else if run == nil { ProgressView() }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if mac.status != .connected { offline }
+                if let ask { AskCard(ask: ask, folder: run?.folder ?? "").id(ask.id) } else { composer }
+            }
+            .background(.bar)
+        }
+        .navigationTitle(session.map(mac.title) ?? "New job").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let session, run != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Stop", systemImage: "stop.fill", role: .destructive) { Task { await mac.stop(session) } }
+                }
+            }
+        }
+        .task(id: mac.status) {
+            guard let session, mac.status == .connected else { return }
+            if let last = mac.runs.last(where: { $0.session == session }), mac.folders.contains(last.folder) { mac.folder = last.folder }
+            await mac.open(session)
+        }
+    }
+
+    private var offline: some View {
+        Label("Not connected. Work on the Mac goes on.", systemImage: "wifi.slash")
+            .font(.footnote).foregroundStyle(.secondary).padding(.top, 8)
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if run == nil {
+                HStack(spacing: 14) {
+                    Menu {
+                        Picker("Folder", selection: $mac.folder) {
+                            ForEach(mac.folders, id: \.self) { Text(URL(filePath: $0).lastPathComponent).tag($0) }
+                        }
+                    } label: { Label(mac.folder.isEmpty ? "No folder" : URL(filePath: mac.folder).lastPathComponent, systemImage: "folder") }
+                    Menu {
+                        Picker("Model", selection: $mac.model) {
+                            Text("The Mac's choice").tag("")
+                            ForEach(mac.models) { Text("\($0.name) (\($0.provider))").tag($0.id) }
+                        }
+                    } label: { Label(mac.models.first { $0.id == mac.model }?.name ?? "The Mac's choice", systemImage: "cpu") }
+                }
+                .font(.caption).lineLimit(1)
+            }
+            HStack(alignment: .bottom, spacing: 10) {
+                TextField(run == nil ? "Ask for something" : "Tell it something while it works", text: $text, axis: .vertical).lineLimit(1...8)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+                Button("Send", systemImage: "arrow.up.circle.fill") { Task { await send() } }
+                    .labelStyle(.iconOnly).font(.title)
+                    .disabled(sending || mac.status != .connected || mac.folder.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: 760)
+    }
+
+    private func send() async {
+        sending = true
+        defer { sending = false }
+        let asked = text
+        text = ""
+        if let id = await mac.send(asked.trimmingCharacters(in: .whitespacesAndNewlines), to: session) { session = id } else if text.isEmpty { text = asked }
+    }
+}
+
+struct StepView: View {
+    let step: Step
+    @State private var open = false
+
+    var body: some View {
+        switch step.kind {
+        case .user:
+            Text(step.text).textSelection(.enabled)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Color.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 18))
+                .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 40)
+        case .text: MarkdownText(source: step.text).frame(maxWidth: .infinity, alignment: .leading)
+        case .thinking:
+            DisclosureGroup("Thoughts", isExpanded: $open) {
+                Text(step.text).foregroundStyle(.secondary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+            }
+            .font(.footnote).tint(.secondary)
+        case .note: Text(step.text).font(.footnote).foregroundStyle(.secondary)
+        case .problem: Label(step.text, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange).textSelection(.enabled)
+        case .tool(let name, let state):
+            DisclosureGroup(isExpanded: $open) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !step.text.isEmpty { code(step.text) }
+                    if !step.output.isEmpty { code(step.output.count > 6_000 ? "…" + step.output.suffix(6_000) : step.output) }
+                }
+                .padding(.top, 6)
+            } label: {
+                HStack(spacing: 8) {
+                    switch state {
+                    case .running: ProgressView().controlSize(.small)
+                    case .done: Image(systemName: "checkmark").foregroundStyle(.green).accessibilityLabel("Done")
+                    case .failed: Image(systemName: "xmark").foregroundStyle(.red).accessibilityLabel("Failed")
+                    }
+                    Text(name.replacingOccurrences(of: "_", with: " ")).bold()
+                    Text(step.text).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                }
+                .font(.system(.footnote, design: .monospaced))
+            }
+            .tint(.secondary)
+        }
+    }
+
+    private func code(_ text: String) -> some View {
+        Text(text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// The whole of what is asked, never cut short: a yes covers what is on this card.
+struct AskCard: View {
+    @EnvironmentObject var mac: MacStore
+    let ask: Ask
+    let folder: String
+    @State private var answering = false
+    @State private var height: CGFloat = 320
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(ask.title, systemImage: "hand.raised.fill").font(.headline).foregroundStyle(.orange)
+            ScrollView {
+                details.background(GeometryReader { g in
+                    Color.clear.onAppear { height = g.size.height }.onChange(of: g.size.height) { height = $1 }
+                })
+            }
+            .scrollIndicators(.visible).scrollIndicatorsFlash(onAppear: true).scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(height, 320))
+            if height > 320 { Text("Scroll to read all of it.").font(.caption).foregroundStyle(.orange) }
+            HStack(spacing: 12) {
+                Button { answer(false) } label: { Text("Refuse").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
+                Button { answer(true) } label: { Label("Approve", systemImage: ask.needsFace ? "faceid" : "checkmark").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .controlSize(.large).disabled(answering || mac.status != .connected)
+        }
+        .padding(16).frame(maxWidth: 760)
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(ask.parts.enumerated()), id: \.offset) { _, part in
+                Text(part.label).font(.caption).foregroundStyle(.secondary)
+                Text(part.text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            }
+            Text("In \(folder)").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func answer(_ granted: Bool) {
+        answering = true
+        Task { await mac.answer(ask, granted); answering = false }
+    }
+}
+
+/// Reads the code on the Mac's screen.
+struct PairView: View {
+    @EnvironmentObject var mac: MacStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var pairing = false
+    @State private var camera = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                if camera, DataScannerViewController.isSupported {
+                    Scanner { found($0) }.clipShape(RoundedRectangle(cornerRadius: 20))
+                } else {
+                    ContentUnavailableView("No camera", systemImage: "camera", description: Text("Allow SoloCoder to use the camera in the phone's Settings."))
+                }
+                if pairing { HStack { ProgressView(); Text("Pairing…") } }
+                if let problem { Text(problem).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center) }
+                Text("On the Mac: SoloCoder → Settings → iPhone remote control → Pair an iPhone.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            .padding()
+            .navigationTitle("Scan the code").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
+        .task { camera = await AVCaptureDevice.requestAccess(for: .video) }
+    }
+
+    private func found(_ text: String) {
+        guard !pairing else { return }
+        guard let code = PairingCode(text) else { problem = "That is not a SoloCoder pairing code."; return }
+        pairing = true
+        problem = nil
+        Task {
+            do { try await mac.pair(code); dismiss() } catch { problem = error.localizedDescription }
+            // A refused code stays in view of the camera; do not try it over and over.
+            try? await Task.sleep(for: .seconds(3))
+            pairing = false
+        }
+    }
+}
+
+private struct Scanner: UIViewControllerRepresentable {
+    let found: (String) -> Void
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], isHighlightingEnabled: true)
+        scanner.delegate = context.coordinator
+        try? scanner.startScanning()
+        return scanner
+    }
+
+    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) { context.coordinator.found = found }
+    func makeCoordinator() -> Reader { Reader(found) }
+    static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Reader) { scanner.stopScanning() }
+
+    @MainActor final class Reader: NSObject, DataScannerViewControllerDelegate {
+        var found: (String) -> Void
+        init(_ found: @escaping (String) -> Void) { self.found = found }
+
+        func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem]) { read(items) }
+        func dataScanner(_ scanner: DataScannerViewController, didUpdate items: [RecognizedItem], allItems: [RecognizedItem]) { read(items) }
+
+        private func read(_ items: [RecognizedItem]) {
+            for case .barcode(let code) in items { if let text = code.payloadStringValue { found(text) } }
+        }
+    }
+}
