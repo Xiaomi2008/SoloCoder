@@ -23,6 +23,7 @@ from openagent.provider.registry import (
     ProviderRegistry,
     add_endpoint_config,
     remove_endpoint_config,
+    spec_from_config,
 )
 from openagent.provider.router import ModelRouter, RoutingPolicy
 
@@ -301,6 +302,7 @@ def _add_endpoint(args: argparse.Namespace) -> int:
     }
     try:
         add_endpoint_config(entry)
+        entry["base_url"] = spec_from_config(entry).base_url  # as saved
     except ValueError as exc:
         print(f"Cannot add endpoint: {exc}")
         return 2

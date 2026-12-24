@@ -72,6 +72,30 @@ def fake_keychain(monkeypatch, tmp_path):
 # ------------------------------------------------------------------ parsing
 
 
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"base_url": "http://box:8150"}, "http://box:8150/v1"),
+        ({"base_url": "http://box:8150/"}, "http://box:8150/v1"),
+        ({"base_url": "http://box:8150", "local": False}, "http://box:8150/v1"),
+        ({"base_url": "https://box.example"}, "https://box.example/v1"),
+        # Left alone: a path was given, a cloud API, a dialect without /v1.
+        ({"base_url": "http://box:8150/v1/"}, "http://box:8150/v1"),
+        ({"base_url": "http://box:8150/api"}, "http://box:8150/api"),
+        ({"base_url": "https://api.example.com", "local": False}, "https://api.example.com"),
+        ({"base_url": "http://box:11434", "wire_api": "ollama-chat"}, "http://box:11434"),
+        ({"base_url": "http://box:8000", "wire_api": "anthropic-messages"}, "http://box:8000"),
+    ],
+)
+def test_an_address_without_v1_is_completed(changes, expected):
+    assert spec_from_config({**NAS, **changes}).base_url == expected
+
+
+def test_the_completed_address_is_what_gets_saved(config_file):
+    add_endpoint_config({**NAS, "base_url": "http://box:8150"})
+    assert '"http://box:8150/v1"' in config_file.read_text()
+
+
 def test_a_lan_server_parses_into_an_endpoint_spec():
     spec = spec_from_config(NAS)
     assert spec.provider == "nas"
