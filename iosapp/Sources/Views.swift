@@ -59,6 +59,7 @@ struct ModelMenu: View {
 
 struct ChatView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var voice: VoiceMode
     let openSettings: () -> Void
 
     var body: some View {
@@ -76,7 +77,9 @@ struct ChatView: View {
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
         .overlay { if messages.isEmpty { empty } }
-        .safeAreaInset(edge: .bottom, spacing: 0) { Composer() }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if voice.isOn("chat") { VoiceBar().frame(maxWidth: .infinity).background(.bar) } else { Composer() } }
+        // Another chat was opened, not one begun by talking.
+        .onChange(of: store.current) { _, now in if voice.isOn("chat"), now == nil || store.answering != now { voice.stop() } }
     }
 
     private var empty: some View {
@@ -156,6 +159,7 @@ struct MessageView: View {
 
 struct Composer: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var voice: VoiceMode
     @State private var text = ""
     @State private var picks: [PhotosPickerItem] = []
     @State private var images: [Data] = []
@@ -194,6 +198,8 @@ struct Composer: View {
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
                 if store.answering != nil {
                     Button("Stop", systemImage: "stop.circle.fill") { store.stop() }.labelStyle(.iconOnly).font(.title)
+                } else if text.isEmpty, images.isEmpty {
+                    Button("Voice mode", systemImage: "mic.circle.fill") { talk() }.labelStyle(.iconOnly).font(.title).disabled(store.model.isEmpty)
                 } else {
                     Button("Send", systemImage: "arrow.up.circle.fill") {
                         store.send(text.trimmingCharacters(in: .whitespacesAndNewlines), images: images)
@@ -217,6 +223,13 @@ struct Composer: View {
             }
         }
         .onChange(of: store.model) { if store.chosen?.takesImages != true { images = [] } }
+    }
+
+    private func talk() {
+        focused = false
+        let store = store, voice = voice
+        voice.start("chat", send: { store.say($0) }, cancel: { store.stop() }, said: { store.said })
+        store.onReply = { voice.observe($0) }
     }
 
     /// A photo as sent: at most 1280 points a side, or it is megabytes over the tunnel.
@@ -276,6 +289,10 @@ struct SettingsView: View {
     @State private var result: String?
     @State private var worked = false
     @State private var testing = false
+    @State private var speech = SpeechServer.address
+    @State private var speechResult: String?
+    @State private var speechWorked = false
+    @AppStorage("speech-language") private var language = "auto"
 
     var body: some View {
         NavigationStack {
@@ -296,10 +313,36 @@ struct SettingsView: View {
                             .foregroundStyle(worked ? .green : .orange).font(.footnote)
                     }
                 }
+                Section {
+                    TextField("computer-name", text: $speech)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityLabel("Speech server address")
+                    Picker("Language", selection: $language) {
+                        Text("Auto").tag("auto")
+                        Text("English").tag("en")
+                        Text("中文").tag("zh")
+                    }
+                    Button("Save and check") { Task { await checkSpeech() } }
+                        .disabled(SpeechServer.url(speech, "/") == nil)
+                    if let speechResult {
+                        Label(speechResult, systemImage: speechWorked ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(speechWorked ? .green : .orange).font(.footnote)
+                    }
+                } header: { Text("Voice mode") } footer: {
+                    Text("The computer that runs SoloCoder's speech server, by its Tailscale name. It takes the API key above.")
+                }
             }
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+
+    private func checkSpeech() async {
+        ServerSettings.key = key
+        SpeechServer.address = speech
+        let wrong = await SpeechServer.check(speech)
+        speechWorked = wrong == nil
+        speechResult = wrong ?? "Ready to talk"
     }
 
     private func connect() async {

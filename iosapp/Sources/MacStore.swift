@@ -9,6 +9,8 @@ final class MacStore: ObservableObject {
     struct Run: Identifiable, Equatable {
         let id: String, session: String, prompt: String, folder: String, model: String
         let ended: String?
+        /// Its edits and commands were approved as a whole.
+        var trusted = false
         var working: Bool { ended == nil }
     }
     struct Saved: Identifiable, Equatable { let id: String, title: String, updated: Date }
@@ -26,6 +28,10 @@ final class MacStore: ObservableObject {
     /// Empty is the Mac's own choice.
     @Published var model: String { didSet { UserDefaults.standard.set(model, forKey: "mac-model") } }
     @Published var folder: String { didSet { UserDefaults.standard.set(folder, forKey: "mac-folder") } }
+
+    /// Voice mode follows this session's runs, and has their answers read aloud.
+    var onReply: ((SpokenReply) -> Void)?
+    var spokenSession: String?
 
     private var link: MacLink?
     private var loop: Task<Void, Never>?
@@ -117,7 +123,10 @@ final class MacStore: ObservableObject {
         if method == "remote.state" { take(params) }
         guard method == "event", let run = params["run_id"] as? String,
               let session = runs.first(where: { $0.id == run })?.session else { return }
+        let before = jobs[session]?.seen[run]
         jobs[session]?.apply(params)
+        guard session == spokenSession, jobs[session]?.seen[run] != before, let reply = SpokenReply(params) else { return }
+        onReply?(reply)
     }
 
     private func take(_ state: JSON) {
@@ -127,7 +136,7 @@ final class MacStore: ObservableObject {
         runs = (state["runs"] as? [JSON] ?? []).compactMap { r in
             guard let id = r["run_id"] as? String, let session = r["session_id"] as? String, !session.isEmpty else { return nil }
             return Run(id: id, session: session, prompt: r["prompt"] as? String ?? "", folder: r["working_dir"] as? String ?? "",
-                       model: r["model"] as? String ?? "", ended: r["ended"] as? String)
+                       model: r["model"] as? String ?? "", ended: r["ended"] as? String, trusted: r["trusted"] as? Bool ?? false)
         }
         asks = (state["asking"] as? [JSON] ?? []).compactMap(Ask.init)
         // The Mac starts runs too: it calls the agent back when a background task ends.
@@ -208,29 +217,49 @@ final class MacStore: ObservableObject {
 
     /// A new request, or a word to the run that is going. Returns the session.
     func send(_ text: String, to session: String?, images: [Data] = []) async -> String? {
-        do {
-            if let run = working(session) {
-                let answer = try await call("run.steer", ["run_id": run.id, "text": text, "images": images.map { $0.base64EncodedString() }])
-                if answer["accepted"] as? Bool == true { return run.session }
-                problem = "It was just finishing. Send that again."
-                return nil
-            }
-            var params: JSON = ["prompt": text, "working_dir": folder]
-            if let session { params["session_id"] = session }
-            if !model.isEmpty { params["model"] = model }
-            if !images.isEmpty { params["images"] = images.map { $0.base64EncodedString() } }
-            let answer = try await call("run.start", params)
-            guard let id = answer["run_id"] as? String, let new = answer["session_id"] as? String else { return nil }
-            if jobs[new] == nil { jobs[new] = Job() }
-            // Its state may have come before this answer, and been followed already.
-            if jobs[new]?.seen[id] == nil {
-                await follow(Run(id: id, session: new, prompt: text, folder: folder, model: model, ended: nil))
-            }
-            return new
-        } catch {
+        do { return try await submit(text, to: session, images: images) } catch {
             problem = error.localizedDescription
             return nil
         }
+    }
+
+    /// The same, for something said. A run that was talked over takes a moment to
+    /// end, and until then the Mac takes neither a word to it nor a new one.
+    func say(_ text: String, to session: String?) async -> String? {
+        for tries in 0... {
+            do { return try await submit(text, to: session, images: [], spoken: true) } catch {
+                if tries == 12 || status != .connected || onReply == nil { problem = error.localizedDescription; return nil }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        return nil
+    }
+
+    /// Lately said in a session, the latest first.
+    func said(in session: String?) -> [String] {
+        (session.flatMap { jobs[$0]?.steps } ?? []).reversed().filter { $0.kind == .user || $0.kind == .text }.prefix(8).map(\.text)
+    }
+
+    private func submit(_ text: String, to session: String?, images: [Data], spoken: Bool = false) async throws -> String? {
+        if let run = working(session) {
+            let answer = try await call("run.steer", ["run_id": run.id, "text": text, "images": images.map { $0.base64EncodedString() }])
+            if answer["accepted"] as? Bool == true { return run.session }
+            throw MacError.said("It was just finishing. Send that again.")
+        }
+        var params: JSON = ["prompt": text, "working_dir": folder]
+        if let session { params["session_id"] = session }
+        if !model.isEmpty { params["model"] = model }
+        if spoken { params["voice"] = true }
+        if !images.isEmpty { params["images"] = images.map { $0.base64EncodedString() } }
+        let answer = try await call("run.start", params)
+        guard let id = answer["run_id"] as? String, let new = answer["session_id"] as? String else { return nil }
+        if jobs[new] == nil { jobs[new] = Job() }
+        if spoken { spokenSession = new }
+        // Its state may have come before this answer, and been followed already.
+        if jobs[new]?.seen[id] == nil {
+            await follow(Run(id: id, session: new, prompt: text, folder: folder, model: model, ended: nil))
+        }
+        return new
     }
 
     func stop(_ session: String) async {
@@ -238,10 +267,11 @@ final class MacStore: ObservableObject {
         do { _ = try await call("run.cancel", ["run_id": run.id]) } catch { problem = error.localizedDescription }
     }
 
-    func answer(_ ask: Ask, _ granted: Bool) async {
-        if granted, ask.needsFace, !(await confirm(ask.title)) { return }
+    /// `job`: yes to this and to the job's other edits and commands, but for those the Mac still asks about.
+    func answer(_ ask: Ask, _ granted: Bool, job: Bool = false) async {
+        if granted, ask.needsFace || job, !(await confirm(job ? "Let this job edit files and run commands without asking" : ask.title)) { return }
         do {
-            _ = try await call("permission.respond", ["request_id": ask.id, "granted": granted])
+            _ = try await call("permission.respond", ["request_id": ask.id, "granted": granted, "scope": job ? "job" : "once"])
         } catch { problem = error.localizedDescription }
     }
 

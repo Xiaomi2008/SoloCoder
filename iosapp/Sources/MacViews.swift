@@ -113,6 +113,7 @@ struct MacView: View {
 
 struct JobView: View {
     @EnvironmentObject var mac: MacStore
+    @EnvironmentObject var voice: VoiceMode
     /// Nil until a new job's first request is sent.
     @State var session: String?
     @State private var text = ""
@@ -127,7 +128,7 @@ struct JobView: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(steps) { StepView(step: $0) }
                 if run != nil, ask == nil {
-                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Working…").font(.footnote).foregroundStyle(.secondary) }
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(run?.trusted == true ? "Working. You approved this job; Stop ends it." : "Working…").font(.footnote).foregroundStyle(.secondary) }
                 }
             }
             .padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
@@ -137,14 +138,15 @@ struct JobView: View {
         .overlay {
             if steps.isEmpty {
                 if session == nil {
-                    ContentUnavailableView("What should it do?", systemImage: "hammer", description: Text("It works on your Mac and asks you before every change and command."))
+                    ContentUnavailableView("What should it do?", systemImage: "hammer", description: Text("It works on your Mac and asks you before it changes or runs anything."))
                 } else if run == nil { ProgressView() }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if mac.status != .connected { offline }
-                if let ask { AskCard(ask: ask, folder: run?.folder ?? "").id(ask.id) } else { composer }
+                if voice.isOn("job") { VoiceBar(waiting: ask == nil ? nil : "Waiting for you to approve or refuse.") }
+                if let ask { AskCard(ask: ask, folder: run?.folder ?? "", trusted: run?.trusted ?? false).id(ask.id) } else if !voice.isOn("job") { composer }
             }
             .background(.bar)
         }
@@ -156,6 +158,7 @@ struct JobView: View {
                 }
             }
         }
+        .onDisappear { if voice.isOn("job") { voice.stop() } }
         .task(id: mac.status) {
             guard let session, mac.status == .connected else { return }
             if let last = mac.runs.last(where: { $0.session == session }), mac.folders.contains(last.folder) { mac.folder = last.folder }
@@ -190,12 +193,28 @@ struct JobView: View {
                 TextField(run == nil ? "Ask for something" : "Tell it something while it works", text: $text, axis: .vertical).lineLimit(1...8)
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
-                Button("Send", systemImage: "arrow.up.circle.fill") { Task { await send() } }
-                    .labelStyle(.iconOnly).font(.title)
-                    .disabled(sending || mac.status != .connected || mac.folder.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if text.isEmpty {
+                    Button("Voice mode", systemImage: "mic.circle.fill") { talk() }
+                        .labelStyle(.iconOnly).font(.title).disabled(sending || mac.status != .connected || mac.folder.isEmpty)
+                } else {
+                    Button("Send", systemImage: "arrow.up.circle.fill") { Task { await send() } }
+                        .labelStyle(.iconOnly).font(.title)
+                        .disabled(sending || mac.status != .connected || mac.folder.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: 760)
+    }
+
+    private func talk() {
+        let mac = mac, voice = voice
+        mac.spokenSession = session
+        voice.start("job", send: { text in
+            Task { if let id = await mac.say(text, to: mac.spokenSession) { session = id } }
+        }, cancel: {
+            if let id = mac.spokenSession { Task { await mac.stop(id) } }
+        }, said: { mac.said(in: mac.spokenSession) })
+        mac.onReply = { voice.observe($0) }
     }
 
     private func send() async {
@@ -261,6 +280,7 @@ struct AskCard: View {
     @EnvironmentObject var mac: MacStore
     let ask: Ask
     let folder: String
+    var trusted = false
     @State private var answering = false
     @State private var height: CGFloat = 320
 
@@ -281,6 +301,14 @@ struct AskCard: View {
                     .buttonStyle(.borderedProminent)
             }
             .controlSize(.large).disabled(answering || mac.status != .connected)
+            if ask.offersJob {
+                Button { answer(true, job: true) } label: { Label("Approve for this job", systemImage: "faceid").frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered).controlSize(.large).disabled(answering || mac.status != .connected)
+                Text("Then it edits files and runs commands without asking until it finishes. It still asks before most commands that delete, push, install or go online.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let why = ask.alwaysAsked, trusted {
+                Text("Asked although you approved the job: \(why).").font(.caption).foregroundStyle(.orange)
+            }
         }
         .padding(16).frame(maxWidth: 760)
     }
@@ -297,9 +325,9 @@ struct AskCard: View {
         }
     }
 
-    private func answer(_ granted: Bool) {
+    private func answer(_ granted: Bool, job: Bool = false) {
         answering = true
-        Task { await mac.answer(ask, granted); answering = false }
+        Task { await mac.answer(ask, granted, job: job); answering = false }
     }
 }
 

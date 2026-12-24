@@ -117,27 +117,28 @@ struct ServerClient: Sendable {
         return list.data
     }
 
-    static func body(model: String, effort: String?, messages: [Message]) throws -> Data {
-        let list: [[String: Any]] = messages.map { m in
+    static func body(model: String, effort: String?, messages: [Message], system: String? = nil) throws -> Data {
+        var list: [[String: Any]] = messages.map { m in
             guard !m.images.isEmpty else { return ["role": m.role.rawValue, "content": m.text] }
             let pictures: [[String: Any]] = m.images.map {
                 ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + $0.base64EncodedString()]]
             }
             return ["role": m.role.rawValue, "content": pictures + [["type": "text", "text": m.text]]]
         }
+        if let system { list.insert(["role": "system", "content": system], at: 0) }
         var body: [String: Any] = ["model": model, "stream": true, "messages": list]
         if let effort { body["reasoning_effort"] = effort }
         return try JSONSerialization.data(withJSONObject: body)
     }
 
-    func chat(model: String, effort: String?, messages: [Message]) -> AsyncThrowingStream<Event, Error> {
+    func chat(model: String, effort: String?, messages: [Message], system: String? = nil) -> AsyncThrowingStream<Event, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     var r = request("chat/completions")
                     r.httpMethod = "POST"
                     r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    r.httpBody = try Self.body(model: model, effort: effort, messages: messages)
+                    r.httpBody = try Self.body(model: model, effort: effort, messages: messages, system: system)
                     // Between two bytes: the server sends keep-alives while it loads a model.
                     r.timeoutInterval = 180
                     let (bytes, response) = try await URLSession.shared.bytes(for: r)

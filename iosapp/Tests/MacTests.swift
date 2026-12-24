@@ -92,6 +92,23 @@ final class MacTests: XCTestCase {
         await store.open(session)
         XCTAssertEqual(store.jobs[session]?.steps.map(\.kind), [.user, .tool(name: "bash", state: .done), .text])
 
+        // Voice mode: a job talked over, and the next thing said sent at once.
+        var spoken: [SpokenReply] = []
+        store.onReply = { spoken.append($0) }
+        store.spokenSession = session
+        let first = await store.say("Run them again", to: session)
+        XCTAssertEqual(first, session)
+        try await wait("asked again") { !store.asks.isEmpty }
+        await store.stop(session)
+        let second = await store.say("No, now", to: session)
+        XCTAssertEqual(second, session)
+        try await wait("asked for the new one") { store.asks.count == 1 && store.runs.last?.prompt == "No, now" && store.runs.last?.working == true }
+        await store.answer(store.asks[0], true)
+        try await wait("spoken") { spoken.last == .ended && spoken.count > 4 }
+        XCTAssertEqual(spoken.filter { $0 == .started || $0 == .ended }, [.started, .ended, .started, .ended])
+        XCTAssertEqual(spoken.reduce("") { if case .text(let t) = $1 { $0 + t } else { $0 } }, "All green.")
+        XCTAssertNil(store.problem)
+
         let again = MacStore(mac: PairedMac.load())
         again.connect()
         try await wait("the key was kept") { again.status == .connected }

@@ -11,16 +11,11 @@ public enum VoiceContext {
     static let commands = ["停", "停止", "停下来", "等一下", "继续", "换一个", "好的", "stop"]
     private static let most = 40
 
-    public static func text(_ transcript: Transcript) -> String {
+    /// `said` is what either side said lately, the latest first.
+    public static func text(said: [String]) -> String {
         var terms: [String] = []
-        for turn in transcript.turns.suffix(4).reversed() {
-            for line in ([turn.user].compactMap { $0 } + turn.lines).reversed() {
-                switch line.kind {
-                case .user(let text), .assistant(let text):
-                    for term in Self.terms(in: String(text.suffix(4_000))) where !terms.contains(term) { terms.append(term) }
-                default: continue
-                }
-            }
+        for text in said {
+            for term in Self.terms(in: String(text.suffix(4_000))) where !terms.contains(term) { terms.append(term) }
         }
         return "Vocabulary: " + (commands + terms.prefix(most)).joined(separator: ", ") + "."
     }

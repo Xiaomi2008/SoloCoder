@@ -9,7 +9,7 @@ Spec: ``dev_docs/agent-service-protocol.md`` §9. What it must keep true:
   device's key is derived from the one-time code in the pairing QR.
 - **A phone is a client with fewer rights.** An allow-list of methods, the folders
   chosen on the Mac, no desktop or browser tools, and every edit and command
-  approved one at a time.
+  approved one at a time, or for one run as a whole (``job_trust``).
 - **A lost connection is not a cancel.** A phone locks its screen. The run belongs
   to a ``RemoteConnection`` that outlives any socket, and its events are kept, so
   a returning phone asks for the ones after the last it saw.
@@ -40,6 +40,7 @@ from openagent.core.config import ConfigManager, SecretManager
 from openagent.runtime.events import BackgroundTaskFinished
 from openagent.runtime.permissions import PermissionDecision, PermissionRequest, RiskGate
 from openagent.service import sessions
+from openagent.service.job_trust import asked_anyway
 from openagent.service.protocol import (
     TERMINAL_EVENT_TYPES,
     ErrorCode,
@@ -96,7 +97,7 @@ PHONE_METHODS = frozenset(
         PhoneMethod.FOLLOW,
     }
 )
-RUN_PARAMS = ("prompt", "images", "model", "reasoning_effort", "session_id", "working_dir")
+RUN_PARAMS = ("prompt", "images", "model", "reasoning_effort", "session_id", "working_dir", "voice")
 #: They change the agent's own to-do list and nothing on disk.
 UNASKED = frozenset({"todo_write", "todo_update"})
 
@@ -236,13 +237,23 @@ class RunLog:
 
 
 class PhoneGate(RiskGate):
-    """Ask about every edit and command; no answer covers the next one."""
+    """Ask about every edit and command. An answer covers the next one only in a
+    run the person approved as a whole, and there not for everything."""
+
+    def __init__(self, conn: RemoteConnection) -> None:
+        super().__init__(conn.ask_permission)
+        self._conn = conn
+
+    def _covered(self, request: PermissionRequest) -> bool:
+        if request.tool_name in UNASKED:
+            return True
+        return request.run_id in self._conn.trusted and asked_anyway(request.tool_name, request.arguments) is None
 
     def requires_prompt(self, request: PermissionRequest) -> bool:
-        return request.tool_name not in UNASKED and super().requires_prompt(request)
+        return not self._covered(request) and super().requires_prompt(request)
 
     async def decide(self, request: PermissionRequest) -> PermissionDecision:
-        if request.tool_name in UNASKED:
+        if self._covered(request):
             return PermissionDecision(granted=True)
         return await super().decide(request)
 
@@ -263,6 +274,8 @@ class RemoteConnection(Connection):
         self._starts: dict[str, dict[str, Any]] = {}
         self._resuming: dict[str, asyncio.Task] = {}
         self.asking: dict[str, PermissionRequest] = {}
+        #: Runs approved as a whole, until they end.
+        self.trusted: set[str] = set()
 
     # ------------------------------------------------------- what it may do
 
@@ -278,7 +291,7 @@ class RemoteConnection(Connection):
         return True
 
     def run_gate(self, mode: str) -> Any:
-        return PhoneGate(self.ask_permission)
+        return PhoneGate(self)
 
     # --------------------------------------------------------------- calls
 
@@ -292,7 +305,11 @@ class RemoteConnection(Connection):
         if method == Method.RUN_START:
             return await self.start_run({k: params[k] for k in RUN_PARAMS if params.get(k) is not None})
         if method == Method.PERMISSION_RESPOND:
-            params = {**params, "granted": params.get("granted") is True, "scope": "once"}
+            granted = params.get("granted") is True
+            ask = self.asking.get(str(params.get("request_id")))
+            if granted and params.get("scope") == "job" and ask is not None:
+                self.trusted.add(ask.run_id)
+            params = {**params, "granted": granted, "scope": "once"}
         result = await self.service.handlers()[method](self, params)
         if method == Method.SESSION_LIST:
             return {"sessions": [{k: v for k, v in s.items() if k != "path"} for s in result["sessions"]]}
@@ -352,6 +369,7 @@ class RemoteConnection(Connection):
                     "model": log.model,
                     "started_at": log.started_at,
                     "ended": log.ended,
+                    "trusted": log.run_id in self.trusted,
                     "first_seq": log.first,
                     "last_seq": log.last,
                 }
@@ -366,6 +384,8 @@ class RemoteConnection(Connection):
                         "arguments": ask.arguments,
                         "risk": ask.risk,
                         "reason": ask.reason,
+                        # Not offered where it would not cover this very call.
+                        "always_asked": asked_anyway(ask.tool_name, ask.arguments),
                     }
                 )
                 for ask in self.asking.values()
@@ -408,6 +428,7 @@ class RemoteConnection(Connection):
         ended = event.type in TERMINAL_EVENT_TYPES
         if ended:
             log.ended = event.type
+            self.trusted.discard(event.run_id)
             self.announce()
         # Not after a failed run: with the model server down it would fail again,
         # and again.

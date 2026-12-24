@@ -34,7 +34,7 @@ struct RemoteControlForm: View {
             Text(
                 "Off by default. Needs Tailscale on this Mac and the iPhone, signed in to the same account. "
                     + "The phone can start work only in the folders above, and asks you before every edit and "
-                    + "command. A command you approve can reach other files on this Mac, so read it first. "
+                    + "command, unless you approve a whole job there. A command can reach other files on this Mac. "
                     + "SoloCoder must stay open; the Mac is kept awake while this is on."
             )
             .font(.caption2)
