@@ -8,6 +8,10 @@ struct Message: Codable, Identifiable, Equatable, Sendable {
     var text: String
     var thinking = ""
     var images: [Data] = []
+    /// When the user sent it.
+    var sent: Date?
+    /// The tools used for the answer. Optional, as chats kept before have none.
+    var rounds: [ToolRound]?
     /// Why the answer stopped short, when it did.
     var problem: String?
 }
@@ -41,6 +45,15 @@ final class Store: ObservableObject {
     var onReply: ((SpokenReply) -> Void)?
     /// Said while an answer was being written: it goes out once that one has stopped.
     private var saidNext: [String] = []
+
+    /// A change on the phone that waits for the user, and an email or text that is open.
+    @Published private(set) var ask: PhoneAsk?
+    @Published private(set) var draft: Draft?
+    private var decided: CheckedContinuation<Bool, Error>?
+    private var drafted: CheckedContinuation<String, Error>?
+    private lazy var phone = PhoneTools(
+        approve: { [weak self] in try await self?.approve($0) ?? false },
+        open: { [weak self] in try await self?.open($0) ?? "" })
 
     private let folder: URL
     private var run: Task<Void, Never>?
@@ -91,14 +104,17 @@ final class Store: ObservableObject {
             id = new.id
             current = id
         }
-        change(id) { $0.messages.append(Message(role: .user, text: text, images: images)) }
+        change(id) { $0.messages.append(Message(role: .user, text: text, images: images, sent: Date())) }
         answer(id)
     }
 
     /// Ask again for the last answer.
     func retry() {
         guard answering == nil, let id = current else { return }
-        change(id) { while $0.messages.last?.role == .assistant { $0.messages.removeLast() } }
+        change(id) {
+            while $0.messages.last?.role == .assistant { $0.messages.removeLast() }
+            if !$0.messages.isEmpty { $0.messages[$0.messages.count - 1].sent = Date() }
+        }
         answer(id)
     }
 
@@ -106,6 +122,7 @@ final class Store: ObservableObject {
 
     /// Something said in voice mode. It takes the place of an answer in progress.
     func say(_ text: String) {
+        guard draft == nil else { return }  // said while writing in it, and not to the model
         guard answering != nil else { return send(text, images: []) }
         saidNext.append(text)
         stop()
@@ -119,7 +136,10 @@ final class Store: ObservableObject {
         answering = id
         loadingModel = false
         onReply?(.started)
-        let system = onReply == nil ? nil : SpokenReply.note
+        let web = WebTools.current()
+        let skills = PhoneSkill.on
+        let notes = [web == nil ? nil : WebTools.system(), skills.isEmpty ? nil : PhoneTools.system(skills), onReply == nil ? nil : SpokenReply.note].compactMap { $0 }
+        let system = notes.isEmpty ? nil : notes.joined(separator: "\n\n")
         change(id) { $0.messages.append(Message(role: .assistant, text: "")) }
         save(id)
         let model = model, effort = chosen?.efforts.contains(effort) == true ? effort : nil
@@ -132,14 +152,30 @@ final class Store: ObservableObject {
             do {
                 // An answer that failed with nothing said is no part of the conversation.
                 let asked = messages.filter { $0.role == .user || !$0.text.isEmpty }
-                for try await event in try ServerClient.current().chat(model: model, effort: effort, messages: asked, system: system) {
+                for turn in 0... {
                     guard let self else { return }
-                    switch event {
-                    case .waiting: self.loadingModel = true
-                    case .thinking(let t): self.loadingModel = false; self.changeAnswer(id) { $0.thinking += t }
-                    case .text(let t): self.loadingModel = false; self.changeAnswer(id) { $0.text += t }; self.onReply?(.text(t))
-                    case .cutShort: problem = "The answer reached its length limit."
+                    var calls: [Int: ToolCall] = [:]
+                    var sent = asked
+                    if turn > 0, let answer = self.conversations.first(where: { $0.id == id })?.messages.last { sent.append(answer) }
+                    let mayAsk = (web != nil || !skills.isEmpty) && turn < WebTools.rounds
+                    let tools = mayAsk ? (web == nil ? [] : WebTools.specs) + PhoneTools.specs(skills) : []
+                    for try await event in try ServerClient.current().chat(model: model, effort: effort, messages: sent, system: system, tools: tools, stamped: !skills.isEmpty) {
+                        switch event {
+                        case .waiting: self.loadingModel = true
+                        case .thinking(let t): self.loadingModel = false; self.changeAnswer(id) { $0.thinking += t }
+                        case .text(let t): self.loadingModel = false; self.changeAnswer(id) { $0.text += t }; self.onReply?(.text(t))
+                        case .call(let index, let callID, let name, let arguments):
+                            self.loadingModel = false
+                            var call = calls[index] ?? ToolCall(id: "", name: "", arguments: "")
+                            if let callID, !callID.isEmpty { call.id = callID }
+                            if let name, !name.isEmpty { call.name = name }
+                            call.arguments += arguments
+                            calls[index] = call
+                        case .cutShort: problem = "The answer reached its length limit."
+                        }
                     }
+                    guard mayAsk, !calls.isEmpty, problem == nil, !Task.isCancelled else { break }
+                    try await self.look(up: calls.sorted { $0.key < $1.key }.map(\.value), with: web, skills, turn, in: id)
                 }
                 if Task.isCancelled { problem = "Stopped." }
             } catch {
@@ -160,6 +196,59 @@ final class Store: ObservableObject {
             }
             UIApplication.shared.endBackgroundTask(background)
         }
+    }
+
+    // MARK: The phone's tools
+
+    private func approve(_ ask: PhoneAsk) async throws -> Bool {
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { (decided, self.ask) = ($0, ask) }
+        } onCancel: { Task { @MainActor in self.decide(nil) } }
+    }
+
+    /// Nil when the answer was stopped before the user chose.
+    func decide(_ yes: Bool?) {
+        let waiting = decided
+        (decided, ask) = (nil, nil)
+        if let yes { waiting?.resume(returning: yes) } else { waiting?.resume(throwing: CancellationError()) }
+    }
+
+    private func open(_ draft: Draft) async throws -> String {
+        guard DraftSheet.canOpen(draft) else {
+            guard draft.isEmail, let link = DraftSheet.link(draft), await UIApplication.shared.open(link) else {
+                return "Error: this phone cannot open \(draft.isEmail ? "an email" : "a text message")."
+            }
+            return "It is open in the user's mail app. Whether it is sent is not known."
+        }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { (drafted, self.draft) = ($0, draft) }
+        } onCancel: { Task { @MainActor in self.closeDraft(nil) } }
+    }
+
+    func closeDraft(_ result: String?) {
+        let waiting = drafted
+        (drafted, draft) = (nil, nil)
+        if let result { waiting?.resume(returning: result) } else { waiting?.resume(throwing: CancellationError()) }
+    }
+
+    /// Runs what the model asked for, one after the other. What it said up to then goes with it.
+    private func look(up calls: [ToolCall], with web: WebTools?, _ skills: [PhoneSkill], _ turn: Int, in id: UUID) async throws {
+        var calls = calls
+        // Not every server names its calls, and a result has to say which one it answers.
+        for i in calls.indices where calls[i].id.isEmpty { calls[i].id = "call_\(turn)_\(i)" }
+        changeAnswer(id) {
+            $0.rounds = ($0.rounds ?? []) + [ToolRound(text: $0.text, calls: calls)]
+            $0.text = ""
+        }
+        if conversations.first(where: { $0.id == id })?.messages.last?.thinking.isEmpty == false { changeAnswer(id) { $0.thinking += "\n\n" } }
+        for i in calls.indices {
+            let result: String
+            if let web, calls[i].name.hasPrefix("web_") { result = try await web.run(calls[i]) } else { result = try await phone.run(calls[i], skills) }
+            changeAnswer(id) { $0.rounds?[turn].calls[i].result = result }
+        }
+        save(id)
     }
 
     private func change(_ id: UUID, _ edit: (inout Conversation) -> Void) {

@@ -19,6 +19,7 @@ struct MacView: View {
                     if mac.status != .unpaired {
                         ToolbarItem(placement: .topBarLeading) {
                             Menu("Options", systemImage: "ellipsis.circle") {
+                                AutoToggle()
                                 Button("Forget this Mac", systemImage: "trash", role: .destructive) { forgetting = true }
                             }
                         }
@@ -128,7 +129,7 @@ struct JobView: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(steps) { StepView(step: $0) }
                 if run != nil, ask == nil {
-                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(run?.trusted == true ? "Working. You approved this job; Stop ends it." : "Working…").font(.footnote).foregroundStyle(.secondary) }
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(mac.auto == true ? "Working, with auto-approve on." : run?.trusted == true ? "Working. You approved this job; Stop ends it." : "Working…").font(.footnote).foregroundStyle(.secondary) }
                 }
             }
             .padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
@@ -138,7 +139,7 @@ struct JobView: View {
         .overlay {
             if steps.isEmpty {
                 if session == nil {
-                    ContentUnavailableView("What should it do?", systemImage: "hammer", description: Text("It works on your Mac and asks you before it changes or runs anything."))
+                    ContentUnavailableView("What should it do?", systemImage: "hammer", description: Text(mac.auto == true ? "It works on your Mac. Auto-approve is on: it asks you only before what is hard to undo." : "It works on your Mac and asks you before it changes or runs anything."))
                 } else if run == nil { ProgressView() }
             }
         }
@@ -152,6 +153,12 @@ struct JobView: View {
         }
         .navigationTitle(session.map(mac.title) ?? "New job").navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let auto = mac.auto {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu(auto ? "Auto-approve is on" : "Auto-approve is off", systemImage: auto ? "bolt.fill" : "bolt.slash") { AutoToggle() }
+                        .tint(auto ? .orange : .secondary)
+                }
+            }
             if let session, run != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Stop", systemImage: "stop.fill", role: .destructive) { Task { await mac.stop(session) } }
@@ -190,8 +197,7 @@ struct JobView: View {
                 .font(.caption).lineLimit(1)
             }
             HStack(alignment: .bottom, spacing: 10) {
-                TextField(run == nil ? "Ask for something" : "Tell it something while it works", text: $text, axis: .vertical).lineLimit(1...8)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
+                MessageField(placeholder: run == nil ? "Ask for something" : "Tell it something while it works", text: $text)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
                 if text.isEmpty {
                     Button("Voice mode", systemImage: "mic.circle.fill") { talk() }
@@ -275,6 +281,21 @@ struct StepView: View {
     }
 }
 
+/// Auto-approve, on or off. Not there when the Mac's SoloCoder does not know it.
+struct AutoToggle: View {
+    @EnvironmentObject var mac: MacStore
+
+    var body: some View {
+        if let auto = mac.auto {
+            Toggle(isOn: Binding(get: { auto }, set: { on in Task { await mac.setAuto(on) } })) {
+                Label("Auto-approve", systemImage: auto ? "bolt.fill" : "bolt")
+                Text("Asks only before what is hard to undo")
+            }
+            .disabled(mac.status != .connected)
+        }
+    }
+}
+
 /// The whole of what is asked, never cut short: a yes covers what is on this card.
 struct AskCard: View {
     @EnvironmentObject var mac: MacStore
@@ -306,8 +327,12 @@ struct AskCard: View {
                     .buttonStyle(.bordered).controlSize(.large).disabled(answering || mac.status != .connected)
                 Text("Then it edits files and runs commands without asking until it finishes. It still asks before most commands that delete, push, install or go online.")
                     .font(.caption).foregroundStyle(.secondary)
+                if mac.auto == false {
+                    Button("Auto-approve every job…") { answering = true; Task { await mac.setAuto(true); answering = false } }
+                        .font(.footnote).disabled(answering || mac.status != .connected)
+                }
             } else if let why = ask.alwaysAsked, trusted {
-                Text("Asked although you approved the job: \(why).").font(.caption).foregroundStyle(.orange)
+                Text("This is always asked: \(why).").font(.caption).foregroundStyle(.orange)
             }
         }
         .padding(16).frame(maxWidth: 760)

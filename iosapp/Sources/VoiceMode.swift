@@ -43,8 +43,8 @@ final class VoiceMode: ObservableObject {
     private var cancel: () -> Void = {}
     private var said: () -> [String] = { [] }
 
-    // Who talks when. Sound alone does not stop a reply, only words that are not
-    // its own: a phone is used where there is noise.
+    // Who talks when. Sound alone stops nothing, only words that are meant and are
+    // not the reply's own: a phone is used where there is noise.
     private var turns = VoiceTurns()
     private var audio: VoiceAudio?
     private let mic = MicRoute()
@@ -103,7 +103,7 @@ final class VoiceMode: ObservableObject {
             guard await AVCaptureDevice.requestAccess(for: .audio) else { throw VoiceError.denied }
             guard phase == .starting else { return }  // turned off while asking
             turns = VoiceTurns()
-            (turns.cautious, turns.trusting) = (true, true)
+            (turns.cautious, turns.trusting, turns.steady, turns.deaf) = (true, true, true, !SpeechServer.talkOver)
             let mic = mic
             let audio = VoiceAudio { mic.socket?.send(audio: $0) }
             audio.onIdle = { [weak self] in self?.playbackIdle() }
@@ -113,7 +113,9 @@ final class VoiceMode: ObservableObject {
 
             let listen = SpeechSocket(hear), speech = SpeechSocket(say)
             (self.listen, self.speech) = (listen, speech)
-            listen.send(["type": "start", "language": SpeechServer.language])
+            // Stricter than the server's own: hums and beeps passed for speech at 160 and
+            // 0.5, and a soft "stop" or "停" is still heard at these.
+            listen.send(["type": "start", "language": SpeechServer.language, "start_ms": 250, "vad_threshold": 0.8])
             follow(listen) { $0.listen === listen }
             follow(speech) { $0.speech === speech }
             UIApplication.shared.isIdleTimerDisabled = true
@@ -319,7 +321,7 @@ struct VoiceBar: View {
         case .listening: "Listening. Just talk."
         case .hearing: "Listening…"
         case .thinking: "Working on it…"
-        case .speaking: "Speaking. Talk to interrupt."
+        case .speaking: SpeechServer.talkOver ? "Speaking. Talk to interrupt." : "Speaking…"
         }
     }
 }

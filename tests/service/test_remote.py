@@ -287,6 +287,50 @@ async def test_a_job_approved_as_a_whole_asks_only_for_what_is_hard_to_undo(mac)
     assert (await phone.until("permission_requested"))["arguments"] == {"command": "make"}
 
 
+async def test_auto_approve_lasts_for_every_job_until_turned_off(mac):
+    commands = ("make", "rm -rf build", "make test")
+    service = await mac([*(tool_turn("bash", {"command": c}) for c in commands), text_turn("ok")])
+    phone = await paired(service)
+
+    async def job():
+        phone.events.clear()
+        run = await phone.call("run.start", prompt="go", working_dir=str(mac.project))
+        await phone.call("remote.follow", run_id=run["run_id"])
+        return await phone.until("permission_requested")
+
+    assert (await phone.call("remote.state"))["auto_approve"] is False
+    assert (await job())["arguments"] == {"command": "make"}
+    phone.events.clear()
+    # What is waiting goes ahead, and what is hard to undo is still asked about.
+    assert await phone.call("remote.auto_approve", on=True) == {"on": True}
+    ask = await phone.until("permission_requested")
+    assert ask["arguments"] == {"command": "rm -rf build"} and ran == ["make"]
+    await phone.call("permission.respond", request_id=ask["request_id"], granted=False)
+    await phone.until("run_completed")
+    assert ran == ["make", "make test"]
+    # The next job too, and after a restart.
+    ask = await job()
+    assert ask["arguments"] == {"command": "rm -rf build"}
+    assert RemoteConfig.load().devices[0]["auto_approve"] is True
+    # What waits when it is turned on is not approved if it is hard to undo.
+    await phone.call("remote.auto_approve", on=True)
+    assert (await phone.call("remote.state"))["asking"][0]["arguments"] == {"command": "rm -rf build"}
+    await phone.call("permission.respond", request_id=ask["request_id"], granted=False)
+    await phone.until("run_completed")
+    # Off, from the Mac.
+    status = await service.remote.configure({"ask_again": phone.device})
+    assert status["devices"][0]["auto_approve"] is False
+    assert (await phone.call("remote.state"))["auto_approve"] is False
+    assert (await job())["arguments"] == {"command": "make"}
+
+
+async def test_auto_approve_is_one_phones_own(mac):
+    service = await mac(COMMAND)
+    first, second = await paired(service), await paired(service)
+    await first.call("remote.auto_approve", on=True)
+    assert (await second.call("remote.state"))["auto_approve"] is False
+
+
 async def test_refusing_approves_nothing(mac):
     service = await mac([tool_turn("bash", {"command": c}) for c in ("one", "two")] + [text_turn("ok")])
     phone = await paired(service)

@@ -42,6 +42,10 @@ targets:
         NSLocalNetworkUsageDescription: SoloCoder can talk to a model server on your own network.
         NSCameraUsageDescription: SoloCoder reads the pairing code on your Mac's screen.
         NSMicrophoneUsageDescription: In voice mode, what you say goes to your own speech server.
+        NSCalendarsFullAccessUsageDescription: So that your own models can read your schedule, and add or change events you approve.
+        NSRemindersFullAccessUsageDescription: So that your own models can read your reminders, and add or change those you approve.
+        NSAlarmKitUsageDescription: So that your own models can set timers and alarms for you.
+        NSContactsUsageDescription: To fill in who an email or text is for. Numbers and addresses stay on this phone.
         NSFaceIDUsageDescription: SoloCoder checks that it is you before a command runs on your Mac.
         # The speech server speaks plain WebSockets; Tailscale encrypts what goes to these.
         NSAppTransportSecurity:

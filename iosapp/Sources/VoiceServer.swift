@@ -11,6 +11,9 @@ enum SpeechServer {
         set { UserDefaults.standard.set(newValue, forKey: "speech-language") }
     }
 
+    /// Talking stops the reply or the work going on. Off, only the button does.
+    static var talkOver: Bool { UserDefaults.standard.object(forKey: "speech-talk-over") as? Bool ?? true }
+
     /// `name`, `name:8160` and `http://name:8160` are the same server.
     static func url(_ typed: String, _ path: String, socket: Bool = true) -> URL? {
         var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)

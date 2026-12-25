@@ -20,6 +20,9 @@ import Foundation
 /// * **Its own voice.** Without Apple's echo cancellation some of the reply can
 ///   still be taken for speech (`cautious`). Then sound alone interrupts nothing:
 ///   it takes words, and words other than the ones being spoken.
+/// * **A noisy place** (`steady`). Nothing is interrupted, cancelled or steered by
+///   sound alone while the agent works or speaks, nor by a scrap such as "oh" or
+///   "okay": it takes a few words, or one such as "stop".
 public struct VoiceTurns: Sendable {
     public enum Action: Equatable, Sendable {
         /// Stop playback and drop every sentence queued for speech.
@@ -44,8 +47,15 @@ public struct VoiceTurns: Sendable {
     /// it is the person, whatever the words. Someone asking for "another story"
     /// uses the story's own words.
     public var sure = false
+    /// While the agent works or speaks, only words that are meant for it count.
+    public var steady = false
+    /// While it works or speaks nothing said counts; the stop button still does.
+    public var deaf = false
     /// Speech began during the reply, or just after it, and may be its echo.
+    /// When `steady`, also at any time the agent is busy, and may be noise.
     public private(set) var unconfirmed = false
+    private var mayBeEcho = false
+    private var startedAt: Date?
     private var said = ""
     private var spokeUntil = Date.distantPast
 
@@ -65,7 +75,9 @@ public struct VoiceTurns: Sendable {
     // MARK: the person
 
     public mutating func speechStarted(at now: Date) -> [Action] {
-        if cautious, speaking || now.timeIntervalSince(spokeUntil) < 1.5 {
+        mayBeEcho = cautious && (speaking || now.timeIntervalSince(spokeUntil) < 1.5)
+        startedAt = now
+        if mayBeEcho || busy && (steady || deaf) {
             unconfirmed = true
             return []
         }
@@ -74,8 +86,8 @@ public struct VoiceTurns: Sendable {
 
     /// The words so far of a turn.
     public mutating func heardSoFar(_ text: String, at now: Date) -> [Action] {
-        guard unconfirmed, isPerson(text, finished: false) else { return [] }
-        return interrupted(at: now)
+        guard unconfirmed, counts(text, finished: false) else { return [] }
+        return interrupted(at: startedAt ?? now)
     }
 
     /// The person is talking, or pressed stop.
@@ -100,17 +112,25 @@ public struct VoiceTurns: Sendable {
     public mutating func turnEnded(_ text: String, at now: Date = Date()) -> [Action] {
         if unconfirmed {
             unconfirmed = false
-            guard isPerson(text, finished: true) else { return [] }
-            return interrupted(at: now) + turnEnded(text, at: now)
+            guard counts(text, finished: true) else { return [] }
+            return interrupted(at: startedAt ?? now) + turnEnded(text, at: now)
         }
         hearing = false
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return [] }
+        guard !text.isEmpty, !steady || !OwnVoice.isHum(text) else { return [] }
         if runActive, talkedOver {
             held.append(text)
             return []
         }
         return [.send(text)]
+    }
+
+    private var busy: Bool { speaking || runActive }
+
+    private func counts(_ text: String, finished: Bool) -> Bool {
+        if busy, deaf { return false }
+        if busy, steady, !OwnVoice.isMeant(text) { return false }
+        return !mayBeEcho || isPerson(text, finished: finished)
     }
 
     private func isPerson(_ text: String, finished: Bool) -> Bool {

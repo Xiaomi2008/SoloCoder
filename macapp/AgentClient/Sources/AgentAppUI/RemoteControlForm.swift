@@ -34,7 +34,7 @@ struct RemoteControlForm: View {
             Text(
                 "Off by default. Needs Tailscale on this Mac and the iPhone, signed in to the same account. "
                     + "The phone can start work only in the folders above, and asks you before every edit and "
-                    + "command, unless you approve a whole job there. A command can reach other files on this Mac. "
+                    + "command, unless you approve a whole job or turn on Auto-approve there. A command can reach other files on this Mac. "
                     + "SoloCoder must stay open; the Mac is kept awake while this is on."
             )
             .font(.caption2)
@@ -77,6 +77,12 @@ struct RemoteControlForm: View {
                     Text(phone.name).font(.callout)
                     Text(phone.working ? "working" : phone.connected ? "connected" : "not connected")
                         .font(.caption2).foregroundStyle(Theme.faint)
+                    if phone.autoApprove == true {
+                        Label("auto-approve", systemImage: "bolt.fill").font(.caption2).foregroundStyle(Theme.warning)
+                            .help("Its jobs edit files and run commands without asking, but for most that are hard to undo")
+                        Button("Turn off") { change { try await $0.configureRemote(askAgain: phone.id) } }
+                            .buttonStyle(.link).font(.caption)
+                    }
                     Spacer()
                     Button("Unpair") { change { try await $0.unpairRemote(phone.id) } }
                         .buttonStyle(.link).font(.caption)

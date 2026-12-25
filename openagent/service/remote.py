@@ -95,6 +95,7 @@ PHONE_METHODS = frozenset(
         Method.SESSION_LOAD,
         PhoneMethod.STATE,
         PhoneMethod.FOLLOW,
+        PhoneMethod.AUTO_APPROVE,
     }
 )
 RUN_PARAMS = ("prompt", "images", "model", "reasoning_effort", "session_id", "working_dir", "voice")
@@ -238,7 +239,8 @@ class RunLog:
 
 class PhoneGate(RiskGate):
     """Ask about every edit and command. An answer covers the next one only in a
-    run the person approved as a whole, and there not for everything."""
+    run the person approved as a whole, or with auto-approve on, and there not
+    for everything."""
 
     def __init__(self, conn: RemoteConnection) -> None:
         super().__init__(conn.ask_permission)
@@ -247,7 +249,7 @@ class PhoneGate(RiskGate):
     def _covered(self, request: PermissionRequest) -> bool:
         if request.tool_name in UNASKED:
             return True
-        return request.run_id in self._conn.trusted and asked_anyway(request.tool_name, request.arguments) is None
+        return self._conn.trusts(request.run_id) and asked_anyway(request.tool_name, request.arguments) is None
 
     def requires_prompt(self, request: PermissionRequest) -> bool:
         return not self._covered(request) and super().requires_prompt(request)
@@ -279,6 +281,27 @@ class RemoteConnection(Connection):
 
     # ------------------------------------------------------- what it may do
 
+    @property
+    def auto_approve(self) -> bool:
+        return any(d["id"] == self.device_id and d.get("auto_approve") is True for d in self.host.config.devices)
+
+    def trusts(self, run_id: str) -> bool:
+        return run_id in self.trusted or self.auto_approve
+
+    async def set_auto_approve(self, on: bool) -> None:
+        """For every run of this phone, now and later, until it is turned off."""
+        for device in self.host.config.devices:
+            if device["id"] == self.device_id:
+                device["auto_approve"] = on
+        self.host.config.save()
+        if on:  # what waits already is covered too
+            for ask in list(self.asking.values()):
+                if asked_anyway(ask.tool_name, ask.arguments) is None:
+                    await self.service.handlers()[Method.PERMISSION_RESPOND](
+                        self, {"request_id": ask.request_id, "granted": True, "scope": "once"}
+                    )
+        self.announce()
+
     def run_roots(self) -> tuple[str, ...]:
         if not self.host.config.folders:
             raise RpcError(ErrorCode.WORKING_DIR_DENIED, "no folders are shared with this phone")
@@ -302,6 +325,11 @@ class RemoteConnection(Connection):
             return self.state()
         if method == PhoneMethod.FOLLOW:
             return self.follow(params)
+        if method == PhoneMethod.AUTO_APPROVE:
+            if not isinstance(params.get("on"), bool):
+                raise RpcError(ErrorCode.INVALID_PARAMS, "on must be true or false")
+            await self.set_auto_approve(params["on"])
+            return {"on": self.auto_approve}
         if method == Method.RUN_START:
             return await self.start_run({k: params[k] for k in RUN_PARAMS if params.get(k) is not None})
         if method == Method.PERMISSION_RESPOND:
@@ -360,6 +388,7 @@ class RemoteConnection(Connection):
         return {
             "mac": self.host.name,
             "folders": list(self.host.config.folders),
+            "auto_approve": self.auto_approve,
             "runs": [
                 {
                     "run_id": log.run_id,
@@ -369,7 +398,7 @@ class RemoteConnection(Connection):
                     "model": log.model,
                     "started_at": log.started_at,
                     "ended": log.ended,
-                    "trusted": log.run_id in self.trusted,
+                    "trusted": self.trusts(log.run_id),
                     "first_seq": log.first,
                     "last_seq": log.last,
                 }
@@ -694,6 +723,12 @@ class RemoteHost:
             folders = list(dict.fromkeys(check_folder(f) for f in folders))
         if enabled is not None and not isinstance(enabled, bool):
             raise RpcError(ErrorCode.INVALID_PARAMS, "enabled must be true or false")
+        # Only off: turning it on is for the person holding the phone.
+        for device in self.config.devices:
+            if params.get("ask_again") == device["id"]:
+                device["auto_approve"] = False
+                if (phone := self._phones.get(device["id"])) is not None:
+                    phone.announce()
         if folders is not None:
             gone = set(self.config.folders) - set(folders)
             self.config.folders = folders
