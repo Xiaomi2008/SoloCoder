@@ -31,6 +31,21 @@ public enum OwnVoice {
         return longest >= 5 || own.filter { $0 }.count * 5 < own.count * 2
     }
 
+    /// What a noise is often heard as, and what people say while they listen.
+    private static let hums = Set(["um", "uh", "umm", "uhh", "hm", "hmm", "mm", "mmm", "mhm", "ah", "oh", "ooh", "er", "eh", "huh", "嗯", "啊", "呃", "哦", "噢", "唔", "诶", "哎", "呵"].flatMap(tokens))
+    private static let nods = Set(["ok", "okay", "yeah", "yep", "yes", "right", "sure", "thanks", "thank", "you", "bye", "so", "the", "and", "well", "好", "的", "对", "是", "谢", "观", "看", "行"].flatMap(tokens))
+
+    /// Nothing but a hum: not worth sending at any time.
+    static func isHum(_ text: String) -> Bool { tokens(text).allSatisfy(hums.contains) }
+
+    /// Enough to break into what the agent does: a command, two words, or three Chinese characters.
+    static func isMeant(_ text: String) -> Bool {
+        let words = tokens(text).filter { !hums.contains($0) }
+        if words.contains(where: commands.contains) { return true }
+        guard !words.allSatisfy(nods.contains) else { return false }
+        return words.reduce(0) { $0 + ($1.hasPrefix("~") ? 1 : 2) } >= 3
+    }
+
     /// Words, and each Chinese character by its sound without the tone, since echo
     /// is misheard as words that sound alike; no case, no punctuation.
     static func tokens(_ text: String) -> [String] {

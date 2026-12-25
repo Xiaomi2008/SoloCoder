@@ -82,4 +82,53 @@ final class MacUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Voice mode"].waitForExistence(timeout: 20))
         shot("done")
     }
+
+    /// `phone_server.py job` again: turned on in one job, and still on in the next.
+    @MainActor
+    func testAutoApprove() throws {
+        guard let link = ProcessInfo.processInfo.environment["AUTO_PAIRING_LINK"] else { throw XCTSkip("no Mac to talk to") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        func shot(_ name: String) {
+            let a = XCTAttachment(screenshot: app.screenshot())
+            (a.name, a.lifetime) = (name, .keepAlways)
+            add(a)
+        }
+        app.launchEnvironment["APP_PAIRING_LINK"] = link
+        app.launchArguments = ["-tab", "mac", "-server", "example.invalid"]
+        app.launch()
+        for job in 1...2 {
+            XCTAssertTrue(app.buttons["New job"].waitForExistence(timeout: 20))
+            app.buttons["New job"].tap()
+            let field = app.textViews.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            if job == 2 { shot("2 next") }
+            field.tap()
+            field.typeText("Build it")
+            app.buttons["Send"].tap()
+            if job == 1 {
+                let auto = app.buttons["Auto-approve every job…"]
+                XCTAssertTrue(auto.waitForExistence(timeout: 20))
+                sleep(1)
+                shot("1 offer")
+                auto.tap()
+                // The first time, iOS asks whether the app may use Face ID.
+                let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                for name in ["Allow", "OK"] where system.buttons[name].waitForExistence(timeout: 2) { system.buttons[name].tap() }
+            }
+            XCTAssertTrue(app.staticTexts["rm -rf build"].waitForExistence(timeout: 30))
+            sleep(1)
+            shot("\(job) still asks")
+            app.buttons["Refuse"].tap()
+            XCTAssertTrue(app.buttons["Voice mode"].waitForExistence(timeout: 20))
+            if job == 1 { app.navigationBars.buttons.firstMatch.tap() }
+        }
+        app.navigationBars.buttons["Auto-approve is on"].tap()
+        sleep(1)
+        shot("3 menu")
+        app.switches.firstMatch.exists ? app.switches.firstMatch.tap() : app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Auto-approve'")).allElementsBoundByIndex.last!.tap()
+        sleep(1)
+        XCTAssertTrue(app.navigationBars.buttons["Auto-approve is off"].waitForExistence(timeout: 5))
+        shot("4 off")
+    }
 }

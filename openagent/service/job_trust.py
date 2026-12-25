@@ -1,6 +1,6 @@
-"""What "Approve for this job" on a paired phone covers, and what it does not.
+"""What "Approve for this job" and Auto-approve on a paired phone cover, and what not.
 
-It covers edits to files and shell commands, for one run. Commands that are hard
+They cover edits to files and shell commands, for one run or for all of them. Commands that are hard
 to take back, reach beyond this Mac, or change the system are still asked about.
 That is a net and not a wall: a command can be written, or put in a script, so that
 nothing here knows it. The person is told so. Whatever is not known is asked about,

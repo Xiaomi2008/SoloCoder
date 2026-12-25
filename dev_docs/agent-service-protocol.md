@@ -306,7 +306,7 @@ WireGuard encrypts it; the handshake below authenticates it. It follows the
 address when Tailscale comes and goes.
 
 **The Mac's calls**, on the Unix socket: `remote.status`,
-`remote.configure {enabled?, folders?}`, `remote.pair` → `{link, expires_in}`,
+`remote.configure {enabled?, folders?, ask_again?: device_id}`, `remote.pair` → `{link, expires_in}`,
 `remote.unpair {device_id}`. The switch, folders and device names are in
 `~/.openagent/remote.json`; keys are in the Keychain.
 
@@ -324,13 +324,14 @@ phone and 5 minutes. The device's key is `P(code, "device-key", S, C)`: neither 
 
 **After it**, the framing and envelope of §1, with no `hello`, for `ping`,
 `run.start`, `run.cancel`, `run.steer`, `permission.respond`, `model.list`,
-`session.list`, `session.load`, and two of its own:
+`session.list`, `session.load`, and three of its own:
 
-- `remote.state` → `{mac, folders, runs, asking}`; also sent as a notification
+- `remote.state` → `{mac, folders, auto_approve, runs, asking}`; also sent as a notification
   whenever it changes.
 - `remote.follow {run_id, after}` → `{missed, last_seq}`: the run's events past
   number `after`, then the rest live. Each event has a `seq`, from 1 in each run.
   `missed` counts those no longer kept (8 MiB a run, 20 finished runs).
+- `remote.auto_approve {on}` → `{on}`: see below.
 
 **What a phone's run may do.** Its `working_dir` is in a shared folder; the file tools
 stay inside it; there are no screen, app or browser tools; every edit and command is
@@ -346,3 +347,9 @@ or hide what they run (`openagent/service/job_trust.py`). It is a net and not a 
 script can do any of these unseen. In `remote.state` a run has `trusted`, and an open
 question has `always_asked`: null, or why such an approval would not cover it. Any other
 `scope` from a phone means `once`.
+
+**Auto-approve** is the same for all of the phone's runs, with the same commands still asked
+about: those going, later ones, and those a finished background task starts. It answers what
+is waiting already. It is kept in `remote.json` with the phone, off at first, and lasts until
+it is turned off, there or on the Mac (`remote.configure` with `ask_again`), which cannot turn
+it on. The app asks for Face ID before it turns it on.

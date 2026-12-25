@@ -24,6 +24,8 @@ final class MacStore: ObservableObject {
     @Published private(set) var saved: [Saved] = []
     @Published private(set) var models: [MacModel] = []
     @Published private(set) var jobs: [String: Job] = [:]
+    /// The Mac does not ask about most edits and commands. Nil: SoloCoder there is too old for it.
+    @Published private(set) var auto: Bool?
     @Published var problem: String?
     /// Empty is the Mac's own choice.
     @Published var model: String { didSet { UserDefaults.standard.set(model, forKey: "mac-model") } }
@@ -131,6 +133,7 @@ final class MacStore: ObservableObject {
 
     private func take(_ state: JSON) {
         folders = state["folders"] as? [String] ?? []
+        auto = state["auto_approve"] as? Bool
         if !folders.contains(folder) { folder = folders.first ?? "" }
         let known = Set(runs.map(\.id))
         runs = (state["runs"] as? [JSON] ?? []).compactMap { r in
@@ -273,6 +276,12 @@ final class MacStore: ObservableObject {
         do {
             _ = try await call("permission.respond", ["request_id": ask.id, "granted": granted, "scope": job ? "job" : "once"])
         } catch { problem = error.localizedDescription }
+    }
+
+    /// For every job of this phone, until it is turned off.
+    func setAuto(_ on: Bool) async {
+        if on, !(await confirm("Let every job from this phone edit files and run commands without asking")) { return }
+        do { auto = try await call("remote.auto_approve", ["on": on])["on"] as? Bool } catch { problem = error.localizedDescription }
     }
 
     private static func face(_ why: String) async -> Bool {

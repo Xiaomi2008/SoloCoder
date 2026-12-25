@@ -292,6 +292,42 @@ private func voiceTurnChecks(_ checks: Checks) {
     func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
 
     // An ordinary turn: words out, the answer spoken sentence by sentence.
+    // A noisy place: what a phone hears while the agent works.
+    let noon = Date()
+    func atWork(speaking: Bool = false, for seconds: TimeInterval = 1) -> VoiceTurns {
+        var t = VoiceTurns()
+        (t.cautious, t.trusting, t.steady) = (true, true, true)
+        t.runStarted(at: noon.addingTimeInterval(-seconds))
+        if speaking { _ = t.answerDelta("The tests are green now. ") }
+        return t
+    }
+    for speaking in [false, true] {
+        for noise in ["", "Oh.", "嗯。", "Okay.", "Thank you.", "好的。", "The"] {
+            var t = atWork(speaking: speaking)
+            checks.equal(t.speechStarted(at: noon) + t.heardSoFar(noise, at: noon) + t.turnEnded(noise, at: noon), [], "noise heard as “\(noise)” leaves the work alone")
+        }
+        for words in ["Stop.", "停。", "等一下。", "换一个故事。", "What about tomorrow?"] {
+            var t = atWork(speaking: speaking)
+            checks.equal(t.speechStarted(at: noon), [], "sound alone does nothing")
+            checks.equal(t.heardSoFar(words, at: noon), speaking ? [.stopSpeaking, .cancelRun] : [.cancelRun], "“\(words)” does")
+            checks.equal(t.turnEnded(words, at: noon) + t.runEnded(), [.send(words)], "and is sent")
+        }
+    }
+    var long = atWork(for: 60)
+    _ = long.speechStarted(at: noon)
+    checks.equal(long.turnEnded("Use the other file.", at: noon), [.send("Use the other file.")], "long work is steered and not cancelled")
+    var second = atWork(for: 3)
+    _ = second.speechStarted(at: noon)
+    checks.equal(second.heardSoFar("and then the other one", at: noon.addingTimeInterval(2)), [.cancelRun], "a split turn counts from when it began")
+    var deaf = atWork(speaking: true)
+    deaf.deaf = true
+    checks.equal(deaf.speechStarted(at: noon) + deaf.heardSoFar("Stop.", at: noon) + deaf.turnEnded("Stop.", at: noon), [], "with talking over it off, only the button stops it")
+    checks.equal(deaf.interrupted(at: noon), [.stopSpeaking, .cancelRun], "and the button does")
+    var idle = VoiceTurns()
+    idle.steady = true
+    checks.equal(idle.speechStarted(at: noon) + idle.turnEnded("嗯。", at: noon), [], "a hum is not sent")
+    checks.equal(idle.speechStarted(at: noon) + idle.turnEnded("Yes.", at: noon), [.send("Yes.")], "a short answer is")
+
     var v = VoiceTurns()
     checks.equal(v.speechStarted(at: at(0)), [], "speech with nothing going on does nothing yet")
     checks.expect(v.hearing, "the person is heard")

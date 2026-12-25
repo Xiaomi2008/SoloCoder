@@ -11,7 +11,7 @@ struct SoloCoderApp: App {
     var body: some Scene {
         WindowGroup {
             TabView(selection: $tab) {
-                RootView().tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }.tag("chat")
+                RootView().tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }.badge(store.ask == nil ? 0 : 1).tag("chat")
                 MacView().tabItem { Label("My Mac", systemImage: "desktopcomputer") }.badge(mac.asks.count).tag("mac")
             }
             .environmentObject(store).environmentObject(mac).environmentObject(voice).tint(.accent)

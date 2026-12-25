@@ -193,7 +193,7 @@ final class VoiceAudio {
     }
 
     /// Quieter while the person may be talking, before their words say so.
-    func duck(_ on: Bool) { player.volume = on ? 0.2 : 1 }
+    func duck(_ on: Bool) { player.volume = on ? 0.4 : 1 }
 
     private func dropQueue() {
         generation += 1

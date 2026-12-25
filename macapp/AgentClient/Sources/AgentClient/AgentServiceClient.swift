@@ -160,6 +160,8 @@ public struct RemoteStatus: Decodable, Sendable, Equatable {
         public let connected: Bool
         /// A run it started is going, whether or not it is connected.
         public let working: Bool
+        /// Its jobs edit and run commands without asking, but for what is hard to undo.
+        public let autoApprove: Bool?
     }
 
     public let enabled: Bool
@@ -817,10 +819,11 @@ public actor AgentServiceClient {
         try decode(RemoteStatus.self, from: try await call("remote.status", params: nil))
     }
 
-    public func configureRemote(enabled: Bool? = nil, folders: [String]? = nil) async throws -> RemoteStatus {
+    public func configureRemote(enabled: Bool? = nil, folders: [String]? = nil, askAgain: String? = nil) async throws -> RemoteStatus {
         var params: [String: JSONValue] = [:]
         if let enabled { params["enabled"] = .bool(enabled) }
         if let folders { params["folders"] = .array(folders.map(JSONValue.string)) }
+        if let askAgain { params["ask_again"] = .string(askAgain) }
         return try decode(RemoteStatus.self, from: try await call("remote.configure", params: .object(params)))
     }
 

@@ -77,7 +77,17 @@ struct ChatView: View {
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
         .overlay { if messages.isEmpty { empty } }
-        .safeAreaInset(edge: .bottom, spacing: 0) { if voice.isOn("chat") { VoiceBar().frame(maxWidth: .infinity).background(.bar) } else { Composer() } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if let ask = store.ask { PhoneAskCard(ask: ask) { store.decide($0) }.id(ask.id) }
+                if voice.isOn("chat") {
+                    VoiceBar(waiting: store.ask == nil ? nil : "Tap Approve or Refuse.").frame(maxWidth: .infinity).background(.bar)
+                } else { Composer() }
+            }
+        }
+        .sheet(item: Binding(get: { store.draft }, set: { if $0 == nil { store.closeDraft("The user closed it without sending.") } })) { draft in
+            DraftSheet(draft: draft) { store.closeDraft($0) }.ignoresSafeArea().interactiveDismissDisabled()
+        }
         // Another chat was opened, not one begun by talking.
         .onChange(of: store.current) { _, now in if voice.isOn("chat"), now == nil || store.answering != now { voice.stop() } }
     }
@@ -133,12 +143,16 @@ struct MessageView: View {
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
                     }
                     .font(.footnote).tint(.secondary)
-                } else if live, message.text.isEmpty {
+                } else if live, message.text.isEmpty, message.rounds?.last?.calls.last?.result != nil || message.rounds == nil {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text(store.loadingModel ? "Loading the model, which can take a minute…" : "Waiting for the server…")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                }
+                ForEach(Array((message.rounds ?? []).enumerated()), id: \.offset) { _, round in
+                    if !round.text.isEmpty { MarkdownText(source: round.text) }
+                    ForEach(Array(round.calls.enumerated()), id: \.offset) { _, call in LookupView(call: call, live: live) }
                 }
                 if !message.text.isEmpty { MarkdownText(source: message.text) }
                 if let problem = message.problem { Text(problem).font(.footnote).foregroundStyle(.orange) }
@@ -157,12 +171,71 @@ struct MessageView: View {
     }
 }
 
+/// One use of a tool, which opens to show what the model was given.
+struct LookupView: View {
+    let call: ToolCall
+    let live: Bool
+    @State private var open = false
+
+    private var failed: Bool { call.result?.hasPrefix("Error:") == true }
+
+    private var title: String {
+        switch call.name {
+        case "web_search": return "Searched for “\(call.argument("query") ?? "")”"
+        case "web_fetch": return "Read \(call.argument("url").flatMap { URL(string: $0)?.host() } ?? "a page")"
+        case "calendar_list": return "Looked at your calendar"
+        case "calendar_add": return "Add event “\(call.argument("title") ?? "")”"
+        case "calendar_change": return "Change an event"
+        case "calendar_delete": return "Delete an event"
+        case "reminders_list": return "Looked at your reminders"
+        case "reminder_add": return "Add reminder “\(call.argument("title") ?? "")”"
+        case "reminder_change": return "Change a reminder"
+        case "reminder_delete": return "Delete a reminder"
+        case "timer_set": return "Set a timer"
+        case "alarm_set": return "Set an alarm"
+        case "alarms_list": return "Looked at your alarms"
+        case "alarm_cancel": return "Cancel an alarm"
+        case "email_draft": return "Write an email"
+        case "text_draft": return "Write a text"
+        default: return call.name
+        }
+    }
+
+    private var icon: String {
+        if failed { return "exclamationmark.triangle" }
+        if call.result == PhoneTools.refused { return "hand.raised" }
+        return PhoneTools.skill(of: call.name)?.icon ?? (call.name == "web_fetch" ? "doc.text" : "magnifyingglass")
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            VStack(alignment: .leading, spacing: 8) {
+                if call.name == "web_fetch", let url = call.argument("url").flatMap(URL.init), ["http", "https"].contains(url.scheme) {
+                    Link("Open the page", destination: url)
+                }
+                Text(call.result ?? "").foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+        } label: {
+            HStack(spacing: 8) {
+                if call.result == nil, live { ProgressView().controlSize(.small) } else {
+                    Image(systemName: icon)
+                }
+                Text(title).lineLimit(2).multilineTextAlignment(.leading)
+            }
+            .foregroundStyle(failed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+        }
+        .font(.footnote).tint(.secondary)
+    }
+}
+
 struct Composer: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var voice: VoiceMode
     @State private var text = ""
     @State private var picks: [PhotosPickerItem] = []
     @State private var images: [Data] = []
+    @State private var note: String?
     @FocusState private var focused: Bool
 
     private var ready: Bool {
@@ -172,6 +245,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let note { Text(note).font(.footnote).foregroundStyle(.orange) }
             if !images.isEmpty {
                 ScrollView(.horizontal) {
                     HStack {
@@ -193,8 +267,7 @@ struct Composer: View {
                     }
                     .accessibilityLabel("Add a picture")
                 }
-                TextField("Message", text: $text, axis: .vertical).lineLimit(1...8).focused($focused)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
+                MessageField(placeholder: "Message", text: $text, onPictures: paste).focused($focused)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
                 if store.answering != nil {
                     Button("Stop", systemImage: "stop.circle.fill") { store.stop() }.labelStyle(.iconOnly).font(.title)
@@ -222,7 +295,19 @@ struct Composer: View {
                 }
             }
         }
-        .onChange(of: store.model) { if store.chosen?.takesImages != true { images = [] } }
+        .onChange(of: store.model) {
+            note = nil
+            if store.chosen?.takesImages != true { images = [] }
+        }
+        .onChange(of: text) { note = nil }
+    }
+
+    private func paste(_ pictures: [Data]) {
+        guard store.chosen?.takesImages == true else {
+            note = "This model can't read pictures. Choose another one at the top."
+            return
+        }
+        images += pictures.compactMap(Self.shrink)
     }
 
     private func talk() {
@@ -292,6 +377,11 @@ struct SettingsView: View {
     @State private var speech = SpeechServer.address
     @State private var speechResult: String?
     @State private var speechWorked = false
+    @State private var tavily = Keychain.tavily.value
+    @State private var webResult: String?
+    @State private var webWorked = false
+    @State private var checkingWeb = false
+    @AppStorage("speech-talk-over") private var talkOver = true
     @AppStorage("speech-language") private var language = "auto"
 
     var body: some View {
@@ -314,6 +404,17 @@ struct SettingsView: View {
                     }
                 }
                 Section {
+                    SecureField("Tavily key", text: $tavily)
+                    Button(checkingWeb ? "Checking…" : "Save key") { Task { await checkWeb() } }.disabled(checkingWeb)
+                    if let webResult {
+                        Label(webResult, systemImage: webWorked ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(webWorked ? .green : .orange).font(.footnote)
+                    }
+                } header: { Text("Web search") } footer: {
+                    Text("With a key from [tavily.com](https://app.tavily.com), the models in Chat can search the web and read pages. Tavily gets the searches and the page addresses. Leave it empty to turn this off.")
+                }
+                PhoneSection()
+                Section {
                     TextField("computer-name", text: $speech)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityLabel("Speech server address")
@@ -322,6 +423,7 @@ struct SettingsView: View {
                         Text("English").tag("en")
                         Text("中文").tag("zh")
                     }
+                    Toggle("Interrupt by talking", isOn: $talkOver)
                     Button("Save and check") { Task { await checkSpeech() } }
                         .disabled(SpeechServer.url(speech, "/") == nil)
                     if let speechResult {
@@ -329,12 +431,23 @@ struct SettingsView: View {
                             .foregroundStyle(speechWorked ? .green : .orange).font(.footnote)
                     }
                 } header: { Text("Voice mode") } footer: {
-                    Text("The computer that runs SoloCoder's speech server, by its Tailscale name. It takes the API key above.")
+                    Text("The computer that runs SoloCoder's speech server, by its Tailscale name. It takes the API key above. Where people talk around you, turn off Interrupt by talking: then only the stop button interrupts.")
                 }
             }
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+
+    private func checkWeb() async {
+        checkingWeb = true
+        defer { checkingWeb = false }
+        Keychain.tavily.value = tavily
+        guard let web = WebTools.current() else { (webWorked, webResult) = (true, "Web search is off"); return }
+        do {
+            _ = try await web.search("weather today")
+            (webWorked, webResult) = (true, "Web search is on")
+        } catch { (webWorked, webResult) = (false, error.localizedDescription) }
     }
 
     private func checkSpeech() async {

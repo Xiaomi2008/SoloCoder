@@ -109,6 +109,7 @@ class PhoneMethod(StrEnum):
 
     STATE = "remote.state"
     FOLLOW = "remote.follow"
+    AUTO_APPROVE = "remote.auto_approve"
 
 
 class ErrorCode:

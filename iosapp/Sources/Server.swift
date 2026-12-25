@@ -19,20 +19,33 @@ struct ServerSettings {
         return url
     }
 
-    private static var item: [String: Any] { [
+    static var key: String {
+        get { Keychain.server.value }
+        set { Keychain.server.value = newValue }
+    }
+}
+
+/// A secret of the app's, on this phone only.
+struct Keychain {
+    static var server: Keychain { Keychain(service: "dev.solocoder.ios.server") }
+    static var tavily: Keychain { Keychain(service: "dev.solocoder.ios.tavily") }
+
+    let service: String
+
+    private var item: [String: Any] { [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "dev.solocoder.ios.server",
+        kSecAttrService as String: service,
         kSecAttrAccount as String: "api-key",
     ] }
 
-    static var key: String {
+    var value: String {
         get {
             var found: CFTypeRef?
             let query = item.merging([kSecReturnData as String: true]) { $1 }
             guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return "" }
             return String(decoding: data, as: UTF8.self)
         }
-        set {
+        nonmutating set {
             SecItemDelete(item as CFDictionary)
             let value = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { return }
@@ -96,6 +109,8 @@ struct ServerClient: Sendable {
 
     enum Event: Equatable, Sendable {
         case thinking(String), text(String)
+        /// A piece of a tool call: the name and id come once, the arguments bit by bit.
+        case call(index: Int, id: String?, name: String?, arguments: String)
         /// Alive but not answering yet: the model is being loaded.
         case waiting
         case cutShort
@@ -117,28 +132,55 @@ struct ServerClient: Sendable {
         return list.data
     }
 
-    static func body(model: String, effort: String?, messages: [Message], system: String? = nil) throws -> Data {
-        var list: [[String: Any]] = messages.map { m in
-            guard !m.images.isEmpty else { return ["role": m.role.rawValue, "content": m.text] }
-            let pictures: [[String: Any]] = m.images.map {
-                ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + $0.base64EncodedString()]]
-            }
-            return ["role": m.role.rawValue, "content": pictures + [["type": "text", "text": m.text]]]
+    /// Of what tools gave for earlier answers, this much is sent again.
+    private static let oldResult = 1_500
+
+    static func body(model: String, effort: String?, messages: [Message], system: String? = nil, tools: [[String: Any]] = [], stamped: Bool = false) throws -> Data {
+        var list: [[String: Any]] = messages.enumerated().flatMap { i, m -> [[String: Any]] in
+            var m = m
+            // With the message and not the system prompt, which stays as the server has it cached.
+            if stamped, m.role == .user, let sent = m.sent { m.text += (m.text.isEmpty ? "" : "\n\n") + PhoneTools.stamp(sent) }
+            return wire(m, answering: i == messages.count - 1 && m.role == .assistant)
         }
         if let system { list.insert(["role": "system", "content": system], at: 0) }
         var body: [String: Any] = ["model": model, "stream": true, "messages": list]
         if let effort { body["reasoning_effort"] = effort }
+        if !tools.isEmpty { body["tools"] = tools }
         return try JSONSerialization.data(withJSONObject: body)
     }
 
-    func chat(model: String, effort: String?, messages: [Message], system: String? = nil) -> AsyncThrowingStream<Event, Error> {
-        AsyncThrowingStream { continuation in
+    /// `answering`: the answer being written, whose tools have just run.
+    private static func wire(_ m: Message, answering: Bool) -> [[String: Any]] {
+        guard m.images.isEmpty else {
+            let pictures: [[String: Any]] = m.images.map {
+                ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + $0.base64EncodedString()]]
+            }
+            return [["role": m.role.rawValue, "content": pictures + [["type": "text", "text": m.text]]]]
+        }
+        var out: [[String: Any]] = []
+        for round in m.rounds ?? [] {
+            out.append(["role": "assistant", "content": round.text, "tool_calls": round.calls.map {
+                ["id": $0.id, "type": "function", "function": ["name": $0.name, "arguments": $0.arguments]] as [String: Any]
+            }])
+            for call in round.calls {
+                let result = call.result ?? "Stopped."
+                let short = answering || result.count <= oldResult ? result : result.prefix(oldResult) + "\n[Shortened.]"
+                out.append(["role": "tool", "tool_call_id": call.id, "content": short])
+            }
+        }
+        if !answering { out.append(["role": m.role.rawValue, "content": m.text]) }
+        return out
+    }
+
+    func chat(model: String, effort: String?, messages: [Message], system: String? = nil, tools: [[String: Any]] = [], stamped: Bool = false) -> AsyncThrowingStream<Event, Error> {
+        let body = Result { try Self.body(model: model, effort: effort, messages: messages, system: system, tools: tools, stamped: stamped) }
+        return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     var r = request("chat/completions")
                     r.httpMethod = "POST"
                     r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    r.httpBody = try Self.body(model: model, effort: effort, messages: messages, system: system)
+                    r.httpBody = try body.get()
                     // Between two bytes: the server sends keep-alives while it loads a model.
                     r.timeoutInterval = 180
                     let (bytes, response) = try await URLSession.shared.bytes(for: r)
@@ -175,6 +217,11 @@ struct ServerClient: Sendable {
         var out: [Event] = []
         if let t = (delta["reasoning_content"] ?? delta["reasoning"]) as? String, !t.isEmpty { out.append(.thinking(t)) }
         if let t = delta["content"] as? String, !t.isEmpty { out.append(.text(t)) }
+        for (i, call) in (delta["tool_calls"] as? [[String: Any]] ?? []).enumerated() {
+            let function = call["function"] as? [String: Any] ?? [:]
+            out.append(.call(index: call["index"] as? Int ?? i, id: call["id"] as? String, name: function["name"] as? String,
+                             arguments: function["arguments"] as? String ?? ""))
+        }
         if choice["finish_reason"] as? String == "length" { out.append(.cutShort) }
         return out
     }
