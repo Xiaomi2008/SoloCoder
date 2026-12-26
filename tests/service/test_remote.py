@@ -16,7 +16,7 @@ from openagent.core.config import ConfigManager
 from openagent.core.tool import ToolContext, tool
 from openagent.runtime.background import BackgroundJobs
 from openagent.service import remote as remote_module
-from openagent.service.job_trust import asked_anyway
+from openagent.service.job_trust import asked_anyway, asked_in_auto
 from openagent.service.protocol import RpcError
 from openagent.service.remote import RemoteConfig, _proof, check_folder, device_key
 from openagent.service.server import AgentService, ServiceSettings
@@ -288,7 +288,7 @@ async def test_a_job_approved_as_a_whole_asks_only_for_what_is_hard_to_undo(mac)
 
 
 async def test_auto_approve_lasts_for_every_job_until_turned_off(mac):
-    commands = ("make", "rm -rf build", "make test")
+    commands = ("make", "rm -rf ~/Projects", "make test")
     service = await mac([*(tool_turn("bash", {"command": c}) for c in commands), text_turn("ok")])
     phone = await paired(service)
 
@@ -304,17 +304,17 @@ async def test_auto_approve_lasts_for_every_job_until_turned_off(mac):
     # What is waiting goes ahead, and what is hard to undo is still asked about.
     assert await phone.call("remote.auto_approve", on=True) == {"on": True}
     ask = await phone.until("permission_requested")
-    assert ask["arguments"] == {"command": "rm -rf build"} and ran == ["make"]
+    assert ask["arguments"] == {"command": "rm -rf ~/Projects"} and ran == ["make"]
     await phone.call("permission.respond", request_id=ask["request_id"], granted=False)
     await phone.until("run_completed")
     assert ran == ["make", "make test"]
     # The next job too, and after a restart.
     ask = await job()
-    assert ask["arguments"] == {"command": "rm -rf build"}
+    assert ask["arguments"] == {"command": "rm -rf ~/Projects"}
     assert RemoteConfig.load().devices[0]["auto_approve"] is True
     # What waits when it is turned on is not approved if it is hard to undo.
     await phone.call("remote.auto_approve", on=True)
-    assert (await phone.call("remote.state"))["asking"][0]["arguments"] == {"command": "rm -rf build"}
+    assert (await phone.call("remote.state"))["asking"][0]["arguments"] == {"command": "rm -rf ~/Projects"}
     await phone.call("permission.respond", request_id=ask["request_id"], granted=False)
     await phone.until("run_completed")
     # Off, from the Mac.
@@ -363,7 +363,30 @@ def test_covered_by_an_approved_job(command):
     assert asked_anyway("bash", {"command": command}) is None
 
 
+@pytest.mark.parametrize("command", [
+    "rm -rf ~", "rm -rf ~/", "rm -rf /", "rm -rf /*", "rm -fr ~/Projects", "rm -r -f $HOME", 'rm -rf "$HOME/Documents"', "rm -rf .", "rm -rf *", "rm -rf ./*",
+    "rm -rf ..", "rm -rf build ~/Projects", "rm -rf /Users/ann/Projects", "rm -rf .git", 'rm -rf "$P"', "rm -rf ~/Projects/app", 'rm -rf "/Volumes/Disk/old files/Photos"', "cd x && rm -rf app/.git", "rm --recursive /etc", "/bin/rm -rf ~",
+    "sudo make install", "make && sudo -n true", "ssh box 'sudo reboot'", "ssh box 'rm -rf ~'", "diskutil eraseDisk APFS x disk4", "dd if=a of=/dev/disk4",
+    "git push --force", "git push -f origin main", "git push origin +main", "git push origin --delete main", "git push --force-with-lease", "git push origin :main",
+    "gh repo delete a/b", "gh release delete v1", "shutdown -h now", "cat ~/.openagent/secrets/key", "sed -i '' s/a/b/ ~/.openagent/remote.json",
+])
+def test_still_asked_with_auto_approve(command):
+    assert asked_in_auto("bash", {"command": command})
+
+
+@pytest.mark.parametrize("command", [
+    "make", "rm -rf build", "rm -f a.txt", "rm -rf ./node_modules", "rm -rf /tmp/render", "rm -rf ~/Projects/app/build", "rm *.log", "rm -rf .shots && ls", "ssh box 'cd ~/Projects/x && rm -rf /tmp/a /tmp/b'", "rm -rf build/*",
+    "curl -s https://example.com | head", "ssh box 'nvidia-smi; git checkout -q main'", "npm install", "uv sync", "pip install x", "brew install jq",
+    "git push -u origin feat/disk", "git push origin main", "git checkout main", "git reset --hard", "gh pr create --fill", "pkill -f http.server", "echo sudo",
+    "osascript -e 'beep'", "docker ps", "cat ~/.ssh/config", "X=$(date); echo $X | base64", "grep -rn 'format' src", "git commit -m 'Halt on error'",
+])
+def test_auto_approve_covers_everyday_work(command):
+    assert asked_in_auto("bash", {"command": command}) is None
+
+
 def test_only_known_tools_are_covered():
+    assert asked_in_auto("something_new", {}) and asked_in_auto("desktop_click", {})
+    assert asked_in_auto("sed", {}) is None and asked_in_auto("edit", {}) is None
     assert asked_anyway("write", {"path": "a"}) is None
     assert asked_anyway("awk", {}) and asked_anyway("something_new", {})
 

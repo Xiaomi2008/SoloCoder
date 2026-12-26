@@ -6,35 +6,28 @@ import VisionKit
 struct MacView: View {
     @EnvironmentObject var mac: MacStore
     @State private var path: [JobRoute] = []
+    /// On an iPad: the job beside the list.
+    @State private var shown: JobRoute?
+    @State private var begun = 0
     @State private var scanning = false
     @State private var forgetting = false
 
-    enum JobRoute: Hashable { case new, session(String) }
+    enum JobRoute: Hashable { case new(Int), session(String) }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            Group { if mac.status == .unpaired { unpaired } else { list } }
-                .navigationTitle(mac.mac?.name ?? "My Mac").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if mac.status != .unpaired {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Menu("Options", systemImage: "ellipsis.circle") {
-                                AutoToggle()
-                                Button("Forget this Mac", systemImage: "trash", role: .destructive) { forgetting = true }
-                            }
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("New job", systemImage: "square.and.pencil") { path = [.new] }
-                                .disabled(mac.status != .connected || mac.folders.isEmpty)
+        Group {
+            if Device.isPad, mac.status != .unpaired {
+                NavigationSplitView { home } detail: {
+                    NavigationStack {
+                        // A view for each, as it keeps what is typed and which job it began.
+                        if let shown { job(shown).id(shown) } else {
+                            ContentUnavailableView("No job is open", systemImage: "desktopcomputer", description: Text("Choose one on the left, or start a new one."))
                         }
                     }
                 }
-                .navigationDestination(for: JobRoute.self) { route in
-                    if case .session(let id) = route { JobView(session: id) } else { JobView(session: nil) }
-                }
-                .confirmationDialog("Forget this Mac?", isPresented: $forgetting, titleVisibility: .visible) {
-                    Button("Forget", role: .destructive) { path = []; mac.forget() }
-                } message: { Text("To pair again you need a new code from the Mac. Also unpair this phone there, in Settings.") }
+            } else {
+                NavigationStack(path: $path) { home.navigationDestination(for: JobRoute.self) { job($0) } }
+            }
         }
         .sheet(isPresented: $scanning) { PairView() }
         .alert("My Mac", isPresented: Binding(get: { mac.problem != nil }, set: { if !$0 { mac.problem = nil } })) {
@@ -42,55 +35,91 @@ struct MacView: View {
         } message: { Text(mac.problem ?? "") }
     }
 
+    private func job(_ route: JobRoute) -> JobView {
+        if case .session(let id) = route { JobView(session: id) } else { JobView(session: nil) }
+    }
+
+    private func begin() {
+        begun += 1
+        if Device.isPad { shown = .new(begun) } else { path = [.new(begun)] }
+    }
+
+    private var home: some View {
+        Group { if mac.status == .unpaired { unpaired } else { list } }
+            .navigationTitle(mac.mac?.name ?? "My Mac").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if mac.status != .unpaired {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu("Options", systemImage: "ellipsis.circle") {
+                            AutoToggle()
+                            Button("Forget this Mac", systemImage: "trash", role: .destructive) { forgetting = true }
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("New job", systemImage: "square.and.pencil") { begin() }
+                            .keyboardShortcut("n").disabled(mac.status != .connected || mac.folders.isEmpty)
+                    }
+                }
+            }
+            .confirmationDialog("Forget this Mac?", isPresented: $forgetting, titleVisibility: .visible) {
+                Button("Forget", role: .destructive) { path = []; shown = nil; mac.forget() }
+            } message: { Text("To pair again you need a new code from the Mac. Also unpair this \(Device.name) there, in Settings.") }
+    }
+
     private var unpaired: some View {
         ContentUnavailableView {
             Label("Work on your Mac from here", systemImage: "desktopcomputer")
         } description: {
-            Text("SoloCoder on your Mac does the work. You ask, watch, and approve from the phone.\n\nOn the Mac, open SoloCoder's Settings, turn on iPhone remote control, and choose Pair an iPhone.")
+            Text("SoloCoder on your Mac does the work. You ask, watch, and approve from this \(Device.name).\n\nOn the Mac, open SoloCoder's Settings, turn on iPhone remote control, and choose Pair an iPhone.\(Device.isPad ? " It is the same for an iPad." : "")")
         } actions: {
             Button("Scan the code") { scanning = true }.buttonStyle(.borderedProminent)
         }
     }
 
-    private var list: some View {
-        List {
-            if case .failed(let why) = mac.status {
-                Section {
-                    Label(why, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
-                    Button("Try again") { mac.retry() }
-                }
-            } else if mac.status == .connecting {
-                HStack(spacing: 10) { ProgressView(); Text("Connecting to your Mac…").foregroundStyle(.secondary) }
-            } else if mac.folders.isEmpty {
-                Text("No folders are shared with this phone. Add one on the Mac, in SoloCoder's Settings.").foregroundStyle(.secondary)
+    @ViewBuilder private var list: some View {
+        if Device.isPad { dressed(List(selection: $shown) { rows }) } else { dressed(List { rows }) }
+    }
+
+    @ViewBuilder private var rows: some View {
+        if case .failed(let why) = mac.status {
+            Section {
+                Label(why, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
+                Button("Try again") { mac.retry() }
             }
-            let going = mac.runs.filter(\.working)
-            if !going.isEmpty {
-                Section("Working") {
-                    ForEach(going) { run in
-                        NavigationLink(value: JobRoute.session(run.session)) {
-                            HStack(spacing: 12) {
-                                if mac.asks.contains(where: { $0.run == run.id }) {
-                                    Image(systemName: "hand.raised.fill").foregroundStyle(.orange).accessibilityLabel("Needs your answer")
-                                } else {
-                                    ProgressView()
-                                }
-                                row(mac.title(run.session), URL(filePath: run.folder).lastPathComponent)
+        } else if mac.status == .connecting {
+            HStack(spacing: 10) { ProgressView(); Text("Connecting to your Mac…").foregroundStyle(.secondary) }
+        } else if mac.folders.isEmpty {
+            Text("No folders are shared with this \(Device.name). Add one on the Mac, in SoloCoder's Settings.").foregroundStyle(.secondary)
+        }
+        let going = mac.runs.filter(\.working)
+        if !going.isEmpty {
+            Section("Working") {
+                ForEach(going) { run in
+                    NavigationLink(value: JobRoute.session(run.session)) {
+                        HStack(spacing: 12) {
+                            if mac.asks.contains(where: { $0.run == run.id }) {
+                                Image(systemName: "hand.raised.fill").foregroundStyle(.orange).accessibilityLabel("Needs your answer")
+                            } else {
+                                ProgressView()
                             }
+                            row(mac.title(run.session), URL(filePath: run.folder).lastPathComponent)
                         }
                     }
                 }
             }
-            let done = mac.saved.filter { s in !going.contains { $0.session == s.id } }
-            if !done.isEmpty {
-                Section("Chats on your Mac") {
-                    ForEach(done) { s in
-                        NavigationLink(value: JobRoute.session(s.id)) { row(s.title, s.updated.formatted(.relative(presentation: .named))) }
-                    }
+        }
+        let done = mac.saved.filter { s in !going.contains { $0.session == s.id } }
+        if !done.isEmpty {
+            Section("Chats on your Mac") {
+                ForEach(done) { s in
+                    NavigationLink(value: JobRoute.session(s.id)) { row(s.title, s.updated.formatted(.relative(presentation: .named))) }
                 }
             }
         }
-        .refreshable { await mac.refresh() }
+    }
+
+    private func dressed(_ list: some View) -> some View {
+        list.refreshable { await mac.refresh() }
         .overlay {
             if mac.status == .connected, !mac.folders.isEmpty, mac.runs.allSatisfy({ !$0.working }), mac.saved.isEmpty {
                 ContentUnavailableView {
@@ -98,7 +127,7 @@ struct MacView: View {
                 } description: {
                     Text("Ask SoloCoder on your Mac to do something.")
                 } actions: {
-                    Button("Start a job") { path = [.new] }.buttonStyle(.borderedProminent)
+                    Button("Start a job") { begin() }.buttonStyle(.borderedProminent)
                 }
             }
         }
@@ -149,7 +178,7 @@ struct JobView: View {
                 if voice.isOn("job") { VoiceBar(waiting: ask == nil ? nil : "Waiting for you to approve or refuse.") }
                 if let ask { AskCard(ask: ask, folder: run?.folder ?? "", trusted: run?.trusted ?? false).id(ask.id) } else if !voice.isOn("job") { composer }
             }
-            .background(.bar)
+            .frame(maxWidth: .infinity).background(.bar)
         }
         .navigationTitle(session.map(mac.title) ?? "New job").navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -204,12 +233,15 @@ struct JobView: View {
                         .labelStyle(.iconOnly).font(.title).disabled(sending || mac.status != .connected || mac.folder.isEmpty)
                 } else {
                     Button("Send", systemImage: "arrow.up.circle.fill") { Task { await send() } }
-                        .labelStyle(.iconOnly).font(.title)
-                        .disabled(sending || mac.status != .connected || mac.folder.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .labelStyle(.iconOnly).font(.title).disabled(!ready).keyboardShortcut(.return)
                 }
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: 760)
+    }
+
+    private var ready: Bool {
+        !sending && mac.status == .connected && !mac.folder.isEmpty && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func talk() {
@@ -370,7 +402,7 @@ struct PairView: View {
                 if camera, DataScannerViewController.isSupported {
                     Scanner { found($0) }.clipShape(RoundedRectangle(cornerRadius: 20))
                 } else {
-                    ContentUnavailableView("No camera", systemImage: "camera", description: Text("Allow SoloCoder to use the camera in the phone's Settings."))
+                    ContentUnavailableView("No camera", systemImage: "camera", description: Text("Allow SoloCoder to use the camera in the \(Device.name)'s Settings."))
                 }
                 if pairing { HStack { ProgressView(); Text("Pairing…") } }
                 if let problem { Text(problem).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center) }

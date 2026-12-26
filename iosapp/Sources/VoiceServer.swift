@@ -56,9 +56,9 @@ enum VoiceError: LocalizedError, Equatable {
         switch self {
         case .notSetUp: "Add your speech server in Settings first."
         case .refused: "The speech server refused the API key."
-        case .unreachable: "The speech server does not answer. Is Tailscale on, on this phone and on the computer?"
+        case .unreachable: "The speech server does not answer. Is Tailscale on, on this device and on the computer?"
         case .noMicrophone: "The microphone is not available. Another app or a call may be using it."
-        case .denied: "Allow SoloCoder to use the microphone in the phone's Settings."
+        case .denied: "Allow SoloCoder to use the microphone in this device's Settings."
         case .audio(let why): "The microphone or speaker would not start: \(why)"
         case .said(let why): why
         }

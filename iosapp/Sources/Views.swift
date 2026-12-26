@@ -6,25 +6,42 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
     @State private var chats = false
     @State private var settings = false
+    /// Which one shows where an iPad's window is too narrow for both.
+    @State private var column = NavigationSplitViewColumn.detail
 
     var body: some View {
-        NavigationStack {
-            ChatView(openSettings: { settings = true })
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Chats", systemImage: "sidebar.left") { chats = true }
+        Group {
+            if Device.isPad {
+                NavigationSplitView(preferredCompactColumn: $column) {
+                    ChatList(beside: true, picked: { column = .detail }, openSettings: { settings = true })
+                } detail: { NavigationStack { chat } }
+            } else {
+                NavigationStack { chat }
+                    .sheet(isPresented: $chats) {
+                        NavigationStack { ChatList(beside: false, picked: { chats = false }, openSettings: { settings = true }) }
                     }
-                    ToolbarItem(placement: .principal) { ModelMenu() }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("New chat", systemImage: "square.and.pencil") { store.newChat() }
-                    }
-                }
+            }
         }
-        .sheet(isPresented: $chats) { ChatList(openSettings: { settings = true }) }
         .sheet(isPresented: $settings) { SettingsView() }
         .task(id: phase) { if phase == .active, !ServerSettings.address.isEmpty { await store.refreshModels() } }
         .onAppear { if ServerSettings.address.isEmpty { settings = true } }
+    }
+
+    private var chat: some View {
+        ChatView(openSettings: { settings = true })
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !Device.isPad {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Chats", systemImage: "sidebar.left") { chats = true }
+                    }
+                }
+                // An iPad has its tabs in the middle.
+                ToolbarItem(placement: Device.isPad ? .topBarLeading : .principal) { ModelMenu() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("New chat", systemImage: "square.and.pencil") { store.newChat() }.keyboardShortcut("n")
+                }
+            }
     }
 }
 
@@ -274,12 +291,8 @@ struct Composer: View {
                 } else if text.isEmpty, images.isEmpty {
                     Button("Voice mode", systemImage: "mic.circle.fill") { talk() }.labelStyle(.iconOnly).font(.title).disabled(store.model.isEmpty)
                 } else {
-                    Button("Send", systemImage: "arrow.up.circle.fill") {
-                        store.send(text.trimmingCharacters(in: .whitespacesAndNewlines), images: images)
-                        text = ""
-                        images = []
-                    }
-                    .labelStyle(.iconOnly).font(.title).disabled(!ready)
+                    Button("Send", systemImage: "arrow.up.circle.fill") { send() }
+                        .labelStyle(.iconOnly).font(.title).disabled(!ready).keyboardShortcut(.return)
                 }
             }
         }
@@ -300,6 +313,12 @@ struct Composer: View {
             if store.chosen?.takesImages != true { images = [] }
         }
         .onChange(of: text) { note = nil }
+    }
+
+    private func send() {
+        store.send(text.trimmingCharacters(in: .whitespacesAndNewlines), images: images)
+        text = ""
+        images = []
     }
 
     private func paste(_ pictures: [Data]) {
@@ -332,36 +351,39 @@ struct Composer: View {
 
 struct ChatList: View {
     @EnvironmentObject var store: Store
-    @Environment(\.dismiss) private var dismiss
+    /// Beside the chat, and not over it.
+    let beside: Bool
+    let picked: () -> Void
     let openSettings: () -> Void
 
     var body: some View {
-        NavigationStack {
-            List {
-                ForEach(store.conversations.sorted { $0.updated > $1.updated }) { c in
-                    Button {
-                        store.current = c.id
-                        dismiss()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(c.title).lineLimit(1).foregroundStyle(.primary)
-                            Text(c.updated, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .swipeActions { Button("Delete", role: .destructive) { store.delete(c.id) } }
-                }
-            }
-            .overlay { if store.conversations.isEmpty { ContentUnavailableView("No chats yet", systemImage: "bubble.left") } }
-            .navigationTitle("Chats").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Settings", systemImage: "gearshape") {
-                        dismiss()
-                        Task { try? await Task.sleep(for: .milliseconds(500)); openSettings() }
+        List {
+            ForEach(store.conversations.sorted { $0.updated > $1.updated }) { c in
+                Button {
+                    store.current = c.id
+                    picked()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(c.title).lineLimit(1).foregroundStyle(.primary)
+                        Text(c.updated, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                .listRowBackground(beside && c.id == store.current ? Color.accent.opacity(0.13) : nil)
+                .accessibilityAddTraits(beside && c.id == store.current ? .isSelected : [])
+                .swipeActions { Button("Delete", role: .destructive) { store.delete(c.id) } }
             }
+        }
+        .overlay { if store.conversations.isEmpty { ContentUnavailableView("No chats yet", systemImage: "bubble.left") } }
+        .navigationTitle("Chats").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Settings", systemImage: "gearshape") {
+                    if beside { return openSettings() }
+                    picked()
+                    Task { try? await Task.sleep(for: .milliseconds(500)); openSettings() }
+                }
+            }
+            if !beside { ToolbarItem(placement: .confirmationAction) { Button("Done") { picked() } } }
         }
     }
 }
@@ -393,7 +415,7 @@ struct SettingsView: View {
                         .accessibilityLabel("Server address")
                     SecureField("API key", text: $key)
                 } header: { Text("Model server") } footer: {
-                    Text("The address of your tunnel or server, and the key it asks for. The key is kept in this phone's Keychain.")
+                    Text("The address of your tunnel or server, and the key it asks for. The key is kept in this \(Device.name)'s Keychain.")
                 }
                 Section {
                     Button(testing ? "Connecting…" : "Save and connect") { Task { await connect() } }

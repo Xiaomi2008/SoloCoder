@@ -280,7 +280,7 @@ final class MacStore: ObservableObject {
 
     /// For every job of this phone, until it is turned off.
     func setAuto(_ on: Bool) async {
-        if on, !(await confirm("Let every job from this phone edit files and run commands without asking")) { return }
+        if on, !(await confirm("Let every job from this \(Device.name) edit files and run commands without asking")) { return }
         do { auto = try await call("remote.auto_approve", ["on": on])["on"] as? Bool } catch { problem = error.localizedDescription }
     }
 

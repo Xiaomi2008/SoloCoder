@@ -348,8 +348,10 @@ script can do any of these unseen. In `remote.state` a run has `trusted`, and an
 question has `always_asked`: null, or why such an approval would not cover it. Any other
 `scope` from a phone means `once`.
 
-**Auto-approve** is the same for all of the phone's runs, with the same commands still asked
-about: those going, later ones, and those a finished background task starts. It answers what
+**Auto-approve** covers all of the phone's runs, and is meant to be close to the Mac app's own
+"allow all": it still asks only for administrator rights, erasing a disk, deleting a whole project
+or more, force-pushing to or deleting from a repository, turning a computer off, SoloCoder's own keys, and
+tools other than edits and commands (`asked_in_auto`). It applies to runs already going, later ones, and those a finished background task starts. It answers what
 is waiting already. It is kept in `remote.json` with the phone, off at first, and lasts until
 it is turned off, there or on the Mac (`remote.configure` with `ask_again`), which cannot turn
 it on. The app asks for Face ID before it turns it on.

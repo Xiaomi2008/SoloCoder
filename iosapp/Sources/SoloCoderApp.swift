@@ -33,6 +33,13 @@ struct SoloCoderApp: App {
     }
 }
 
+/// The same app on both; an iPad has room for a list beside what is open.
+@MainActor
+enum Device {
+    static let isPad = UIDevice.current.userInterfaceIdiom == .pad
+    static let name = isPad ? "iPad" : "iPhone"
+}
+
 extension Color {
     /// The Mac app's violet.
     static let accent = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
