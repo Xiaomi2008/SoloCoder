@@ -108,8 +108,8 @@ final class PhoneTools {
 
     static func system(_ skills: [PhoneSkill]) -> String {
         """
-        You can use this iPhone through tools: \(skills.map { $0.title.lowercased() }.joined(separator: ", ")). Each message of the \
-        user ends with the time it was sent, in the phone's time zone (\(TimeZone.current.identifier)); never write such a line yourself. \
+        You can use this \(Device.name) through tools: \(skills.map { $0.title.lowercased() }.joined(separator: ", ")). Each message of the \
+        user ends with the time it was sent, in its time zone (\(TimeZone.current.identifier)); never write such a line yourself. \
         Write times as 2026-01-31T18:00, in that zone. Use a tool when the user wants something done, and say it is done only when \
         the tool says so. The app itself asks the user to approve changes, so do not ask for permission first; ask only when something \
         needed is missing. To change or delete something, list it first to get its id. You can write emails and texts but never read or \
@@ -179,14 +179,14 @@ final class PhoneTools {
             switch skill {
             case .calendar:
                 if try await events.requestFullAccessToEvents() { return nil }
-                return "iOS does not let SoloCoder use your calendar. Choose Full Access in the iPhone's Settings → Privacy & Security → Calendars."
+                return "iOS does not let SoloCoder use your calendar. Choose Full Access in the \(Device.name)'s Settings → Privacy & Security → Calendars."
             case .reminders:
                 if try await events.requestFullAccessToReminders() { return nil }
-                return "iOS does not let SoloCoder use your reminders. Turn it on in the iPhone's Settings → Privacy & Security → Reminders."
+                return "iOS does not let SoloCoder use your reminders. Turn it on in the \(Device.name)'s Settings → Privacy & Security → Reminders."
             case .alarms:
                 guard #available(iOS 26, *) else { return "Timers and alarms need iOS 26." }
                 if try await AlarmManager.shared.requestAuthorization() == .authorized { return nil }
-                return "iOS does not let SoloCoder set alarms. Turn them on in the iPhone's Settings → Apps → SoloCoder."
+                return "iOS does not let SoloCoder set alarms. Turn them on in the \(Device.name)'s Settings → Apps → SoloCoder."
             case .drafts:
                 // Without contacts it still writes; the user then fills in who it is for.
                 _ = try? await CNContactStore().requestAccess(for: .contacts)

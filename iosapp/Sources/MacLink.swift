@@ -97,10 +97,10 @@ enum MacError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .unreachable: "Can't reach your Mac. Check that Tailscale is on, on both the phone and the Mac, and that SoloCoder is open there."
-        case .notPaired: "The Mac no longer knows this phone. Pair it again."
+        case .unreachable: "Can't reach your Mac. Check that Tailscale is on, on both this device and the Mac, and that SoloCoder is open there."
+        case .notPaired: "The Mac no longer knows this device. Pair it again."
         case .codeExpired: "That code has been used or is too old. Make a new one on the Mac."
-        case .impostor: "What answered is not the Mac this phone was paired with."
+        case .impostor: "What answered is not the Mac this device was paired with."
         case .lost: "The connection to the Mac was lost."
         case .said(let why): why
         }

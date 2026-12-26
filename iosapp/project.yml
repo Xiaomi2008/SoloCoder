@@ -45,7 +45,7 @@ targets:
         NSCalendarsFullAccessUsageDescription: So that your own models can read your schedule, and add or change events you approve.
         NSRemindersFullAccessUsageDescription: So that your own models can read your reminders, and add or change those you approve.
         NSAlarmKitUsageDescription: So that your own models can set timers and alarms for you.
-        NSContactsUsageDescription: To fill in who an email or text is for. Numbers and addresses stay on this phone.
+        NSContactsUsageDescription: To fill in who an email or text is for. Numbers and addresses stay on this device.
         NSFaceIDUsageDescription: SoloCoder checks that it is you before a command runs on your Mac.
         # The speech server speaks plain WebSockets; Tailscale encrypts what goes to these.
         NSAppTransportSecurity:

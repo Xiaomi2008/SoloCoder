@@ -3,7 +3,7 @@
 Two tabs:
 
 **My Mac** drives SoloCoder on your Mac: ask for work in a folder you have shared, watch it,
-approve or refuse each edit and command (or a whole job at once, or every job with Auto-approve, but for what is hard to undo), stop it, and reopen the Mac's chats. The work goes on
+approve or refuse each edit and command (or a whole job at once, or every job with Auto-approve, which asks only before the few that could lose a great deal), stop it, and reopen the Mac's chats. The work goes on
 when the phone locks or loses its connection, and the phone catches up when it returns. Both
 need [Tailscale](https://tailscale.com), signed in to the same account. On the Mac, turn on
 Settings → iPhone remote control, add a folder, and choose *Pair an iPhone*; here, scan the
@@ -36,6 +36,9 @@ is left. The rules for who talks when are the Mac app's own files; the echo canc
 While the agent works or speaks, noise does not interrupt it, nor does a word like "okay" or "嗯": it takes
 "stop", "wait", "停", "等一下", or a few words. Other people's talk still can, so where there is some, turn off
 Settings → Voice mode → Interrupt by talking, and only the stop button does.
+
+**On an iPad** it is the same app, with the chats or jobs in a column beside the one that is open. With a
+keyboard, ⌘N starts a new one and ⌘Return sends. An iPad is paired with the Mac on its own.
 
 ## Building
 

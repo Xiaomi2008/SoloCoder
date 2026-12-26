@@ -40,7 +40,7 @@ from openagent.core.config import ConfigManager, SecretManager
 from openagent.runtime.events import BackgroundTaskFinished
 from openagent.runtime.permissions import PermissionDecision, PermissionRequest, RiskGate
 from openagent.service import sessions
-from openagent.service.job_trust import asked_anyway
+from openagent.service.job_trust import asked_anyway, asked_in_auto
 from openagent.service.protocol import (
     TERMINAL_EVENT_TYPES,
     ErrorCode,
@@ -249,7 +249,7 @@ class PhoneGate(RiskGate):
     def _covered(self, request: PermissionRequest) -> bool:
         if request.tool_name in UNASKED:
             return True
-        return self._conn.trusts(request.run_id) and asked_anyway(request.tool_name, request.arguments) is None
+        return self._conn.trusts(request.run_id) and self._conn.asked_still(request) is None
 
     def requires_prompt(self, request: PermissionRequest) -> bool:
         return not self._covered(request) and super().requires_prompt(request)
@@ -288,6 +288,10 @@ class RemoteConnection(Connection):
     def trusts(self, run_id: str) -> bool:
         return run_id in self.trusted or self.auto_approve
 
+    def asked_still(self, ask: PermissionRequest) -> str | None:
+        """Why this is asked about even in a trusted run, or None."""
+        return (asked_in_auto if self.auto_approve else asked_anyway)(ask.tool_name, ask.arguments)
+
     async def set_auto_approve(self, on: bool) -> None:
         """For every run of this phone, now and later, until it is turned off."""
         for device in self.host.config.devices:
@@ -296,7 +300,7 @@ class RemoteConnection(Connection):
         self.host.config.save()
         if on:  # what waits already is covered too
             for ask in list(self.asking.values()):
-                if asked_anyway(ask.tool_name, ask.arguments) is None:
+                if self.asked_still(ask) is None:
                     await self.service.handlers()[Method.PERMISSION_RESPOND](
                         self, {"request_id": ask.request_id, "granted": True, "scope": "once"}
                     )
@@ -414,7 +418,7 @@ class RemoteConnection(Connection):
                         "risk": ask.risk,
                         "reason": ask.reason,
                         # Not offered where it would not cover this very call.
-                        "always_asked": asked_anyway(ask.tool_name, ask.arguments),
+                        "always_asked": self.asked_still(ask),
                     }
                 )
                 for ask in self.asking.values()

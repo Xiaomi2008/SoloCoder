@@ -109,7 +109,7 @@ struct PhoneSection: View {
                 Toggle(isOn: Binding(get: { on.contains(skill) }, set: { turn(skill, $0) })) { Label(skill.title, systemImage: skill.icon) }
             }
             if let problem { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote) }
-        } header: { Text("This iPhone") } footer: {
+        } header: { Text("This \(Device.name)") } footer: {
             Text("What the models in Chat may use. They read your events and reminders without asking and set timers and alarms; you approve every other change, and only you can send. What they read goes to your model server. With web search on, a model could put some of it in a search.")
         }
     }

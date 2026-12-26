@@ -217,7 +217,7 @@ final class Store: ObservableObject {
     private func open(_ draft: Draft) async throws -> String {
         guard DraftSheet.canOpen(draft) else {
             guard draft.isEmail, let link = DraftSheet.link(draft), await UIApplication.shared.open(link) else {
-                return "Error: this phone cannot open \(draft.isEmail ? "an email" : "a text message")."
+                return "Error: this \(Device.name) cannot open \(draft.isEmail ? "an email" : "a text message")."
             }
             return "It is open in the user's mail app. Whether it is sent is not known."
         }
