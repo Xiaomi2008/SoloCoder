@@ -4,6 +4,8 @@ import SwiftUI
 /// The paired Mac: the connection, its jobs, and what waits for an answer.
 @MainActor
 final class MacStore: ObservableObject {
+    static let shared = MacStore()
+
     enum Status: Equatable { case unpaired, connecting, connected, failed(String) }
 
     struct Run: Identifiable, Equatable {
@@ -219,8 +221,8 @@ final class MacStore: ObservableObject {
     }
 
     /// A new request, or a word to the run that is going. Returns the session.
-    func send(_ text: String, to session: String?, images: [Data] = []) async -> String? {
-        do { return try await submit(text, to: session, images: images) } catch {
+    func send(_ text: String, to session: String?, images: [Data] = [], spoken: Bool = false) async -> String? {
+        do { return try await submit(text, to: session, images: images, spoken: spoken, aloud: false) } catch {
             problem = error.localizedDescription
             return nil
         }
@@ -243,7 +245,8 @@ final class MacStore: ObservableObject {
         (session.flatMap { jobs[$0]?.steps } ?? []).reversed().filter { $0.kind == .user || $0.kind == .text }.prefix(8).map(\.text)
     }
 
-    private func submit(_ text: String, to session: String?, images: [Data], spoken: Bool = false) async throws -> String? {
+    /// `aloud`: this phone reads the answer.
+    private func submit(_ text: String, to session: String?, images: [Data], spoken: Bool = false, aloud: Bool = true) async throws -> String? {
         if let run = working(session) {
             let answer = try await call("run.steer", ["run_id": run.id, "text": text, "images": images.map { $0.base64EncodedString() }])
             if answer["accepted"] as? Bool == true { return run.session }
@@ -257,7 +260,7 @@ final class MacStore: ObservableObject {
         let answer = try await call("run.start", params)
         guard let id = answer["run_id"] as? String, let new = answer["session_id"] as? String else { return nil }
         if jobs[new] == nil { jobs[new] = Job() }
-        if spoken { spokenSession = new }
+        if spoken, aloud { spokenSession = new }
         // Its state may have come before this answer, and been followed already.
         if jobs[new]?.seen[id] == nil {
             await follow(Run(id: id, session: new, prompt: text, folder: folder, model: model, ended: nil))
@@ -271,8 +274,9 @@ final class MacStore: ObservableObject {
     }
 
     /// `job`: yes to this and to the job's other edits and commands, but for those the Mac still asks about.
-    func answer(_ ask: Ask, _ granted: Bool, job: Bool = false) async {
-        if granted, ask.needsFace || job, !(await confirm(job ? "Let this job edit files and run commands without asking" : ask.title)) { return }
+    /// `checked`: the watch has made sure of the person already.
+    func answer(_ ask: Ask, _ granted: Bool, job: Bool = false, checked: Bool = false) async {
+        if granted, !checked, ask.needsFace || job, !(await confirm(job ? "Let this job edit files and run commands without asking" : ask.title)) { return }
         do {
             _ = try await call("permission.respond", ["request_id": ask.id, "granted": granted, "scope": job ? "job" : "once"])
         } catch { problem = error.localizedDescription }

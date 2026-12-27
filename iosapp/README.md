@@ -40,9 +40,20 @@ Settings → Voice mode → Interrupt by talking, and only the stop button does.
 **On an iPad** it is the same app, with the chats or jobs in a column beside the one that is open. With a
 keyboard, ⌘N starts a new one and ⌘Return sends. An iPad is paired with the Mac on its own.
 
+**On an Apple Watch**: start a chat or a Mac job by speaking or typing, read or hear the answer, follow a job,
+stop it, and approve or refuse what it asks. The watch app comes with the iPhone app and has no connection of
+its own (a watch cannot be on Tailscale): the iPhone does the work, also while it is locked in a pocket, so it has
+to be near, and SoloCoder must not have been swiped away on it. Chats are the iPhone's, and so are the model and the folder.
+A command is approved only with the watch unlocked on the wrist, or its passcode; what is too long to show whole
+is approved on the iPhone. Auto-approve is turned on and off on the iPhone.
+
+**Talk** on the watch listens until you are done (or tap *Send*), and reads the answer aloud, with the watch's own
+voice or the speech server's (*Voice*, at the end of the first screen). The sound goes through the iPhone to the speech server of voice mode, so it takes Chinese, English and both
+in one sentence. *Type* is the watch's own keyboard and dictation.
+
 ## Building
 
-Needs Xcode and `xcodegen` (`brew install xcodegen`):
+Needs Xcode with its watchOS part (`xcodebuild -downloadPlatform watchOS`) and `xcodegen` (`brew install xcodegen`):
 
 ```sh
 cd iosapp && xcodegen generate && open SoloCoder.xcodeproj
@@ -75,3 +86,9 @@ Voice mode is tested with a recording in place of the microphone (16 kHz mono 16
 "Tell me a long story about a fox", 14 seconds of silence, then "Wait, stop. What is the capital of
 France?"), a speech server and a model server on one machine: `TEST_RUNNER_VOICE_HOST`,
 `TEST_RUNNER_VOICE_KEY_FILE`, `TEST_RUNNER_VOICE_RECORDING` and `TEST_RUNNER_VOICE_MODEL`.
+
+The watch app: `TEST_RUNNER_WATCH_PAIRING_LINK` tests the iPhone's side. Its screens are tested with the scheme
+`SoloCoderWatch` and `TEST_RUNNER_WATCH_UI=1`, on a watch simulator paired with an iPhone one that has the app
+installed, paired with `tests.phone_server` and given a model server. `TEST_RUNNER_TALK_RECORDING` (16 kHz PCM) is what
+the watch hears there; `TEST_RUNNER_TALK_FOLDER` with `VOICE_HOST` and `VOICE_KEY_FILE` sends recordings through the
+iPhone's side to a real speech server.

@@ -30,6 +30,8 @@ struct Conversation: Codable, Identifiable, Equatable, Sendable {
 /// The conversations, the models, and the answer being written.
 @MainActor
 final class Store: ObservableObject {
+    static let shared = Store()
+
     @Published var conversations: [Conversation] = []
     /// Kept, as iOS closes apps in the background: the chat left open is there again.
     @Published var current: UUID? { didSet { UserDefaults.standard.set(current?.uuidString, forKey: "current") } }
@@ -95,17 +97,26 @@ final class Store: ObservableObject {
 
     func send(_ text: String, images: [Data]) {
         guard answering == nil else { return }
-        let id: UUID
-        if let current, conversations.contains(where: { $0.id == current }) {
-            id = current
-        } else {
-            let new = Conversation()
-            conversations.insert(new, at: 0)
-            id = new.id
-            current = id
-        }
+        let id = chat(current)
+        current = id
         change(id) { $0.messages.append(Message(role: .user, text: text, images: images, sent: Date())) }
         answer(id)
+    }
+
+    /// From the watch: what is open on the phone stays open. Returns the chat it went to.
+    func send(_ text: String, fromWatch chat: UUID?, spoken: Bool = false) -> UUID {
+        let id = self.chat(chat)
+        change(id) { $0.messages.append(Message(role: .user, text: text, sent: Date())) }
+        answer(id, note: spoken ? SpokenReply.note : "The user is on an Apple Watch. Answer in a few short sentences, with no tables or code unless asked for.")
+        return id
+    }
+
+    /// The one there is, or a new one.
+    private func chat(_ id: UUID?) -> UUID {
+        if let id, conversations.contains(where: { $0.id == id }) { return id }
+        let new = Conversation()
+        conversations.insert(new, at: 0)
+        return new.id
     }
 
     /// Ask again for the last answer.
@@ -131,14 +142,14 @@ final class Store: ObservableObject {
     /// Lately said, the latest first.
     var said: [String] { (conversation?.messages ?? []).suffix(8).reversed().map(\.text).filter { !$0.isEmpty } }
 
-    private func answer(_ id: UUID) {
+    private func answer(_ id: UUID, note: String? = nil) {
         guard let messages = conversations.first(where: { $0.id == id })?.messages, !messages.isEmpty else { return }
         answering = id
         loadingModel = false
         onReply?(.started)
         let web = WebTools.current()
         let skills = PhoneSkill.on
-        let notes = [web == nil ? nil : WebTools.system(), skills.isEmpty ? nil : PhoneTools.system(skills), onReply == nil ? nil : SpokenReply.note].compactMap { $0 }
+        let notes = [web == nil ? nil : WebTools.system(), skills.isEmpty ? nil : PhoneTools.system(skills), onReply == nil ? nil : SpokenReply.note, note].compactMap { $0 }
         let system = notes.isEmpty ? nil : notes.joined(separator: "\n\n")
         change(id) { $0.messages.append(Message(role: .assistant, text: "")) }
         save(id)

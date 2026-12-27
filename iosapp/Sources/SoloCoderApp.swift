@@ -2,8 +2,9 @@ import SwiftUI
 
 @main
 struct SoloCoderApp: App {
-    @StateObject private var store = Store()
-    @StateObject private var mac = MacStore()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
+    @StateObject private var store = Store.shared
+    @StateObject private var mac = MacStore.shared
     @StateObject private var voice = VoiceMode()
     @Environment(\.scenePhase) private var phase
     @AppStorage("tab") private var tab = "chat"

@@ -188,24 +188,18 @@ struct MessageView: View {
     }
 }
 
-/// One use of a tool, which opens to show what the model was given.
-struct LookupView: View {
-    let call: ToolCall
-    let live: Bool
-    @State private var open = false
-
-    private var failed: Bool { call.result?.hasPrefix("Error:") == true }
-
-    private var title: String {
-        switch call.name {
-        case "web_search": return "Searched for “\(call.argument("query") ?? "")”"
-        case "web_fetch": return "Read \(call.argument("url").flatMap { URL(string: $0)?.host() } ?? "a page")"
+extension ToolCall {
+    /// What was done, in words.
+    var title: String {
+        switch name {
+        case "web_search": return "Searched for “\(argument("query") ?? "")”"
+        case "web_fetch": return "Read \(argument("url").flatMap { URL(string: $0)?.host() } ?? "a page")"
         case "calendar_list": return "Looked at your calendar"
-        case "calendar_add": return "Add event “\(call.argument("title") ?? "")”"
+        case "calendar_add": return "Add event “\(argument("title") ?? "")”"
         case "calendar_change": return "Change an event"
         case "calendar_delete": return "Delete an event"
         case "reminders_list": return "Looked at your reminders"
-        case "reminder_add": return "Add reminder “\(call.argument("title") ?? "")”"
+        case "reminder_add": return "Add reminder “\(argument("title") ?? "")”"
         case "reminder_change": return "Change a reminder"
         case "reminder_delete": return "Delete a reminder"
         case "timer_set": return "Set a timer"
@@ -214,9 +208,18 @@ struct LookupView: View {
         case "alarm_cancel": return "Cancel an alarm"
         case "email_draft": return "Write an email"
         case "text_draft": return "Write a text"
-        default: return call.name
+        default: return name
         }
     }
+}
+
+/// One use of a tool, which opens to show what the model was given.
+struct LookupView: View {
+    let call: ToolCall
+    let live: Bool
+    @State private var open = false
+
+    private var failed: Bool { call.result?.hasPrefix("Error:") == true }
 
     private var icon: String {
         if failed { return "exclamationmark.triangle" }
@@ -238,7 +241,7 @@ struct LookupView: View {
                 if call.result == nil, live { ProgressView().controlSize(.small) } else {
                     Image(systemName: icon)
                 }
-                Text(title).lineLimit(2).multilineTextAlignment(.leading)
+                Text(call.title).lineLimit(2).multilineTextAlignment(.leading)
             }
             .foregroundStyle(failed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
         }

@@ -208,37 +208,3 @@ final class VoiceAudio {
         if engine.isRunning { player.play() }
     }
 }
-
-/// The microphone's buffers as the speech server takes them. Used on the audio thread only.
-private final class MicTap: @unchecked Sendable {
-    private let format: AVAudioFormat
-    private let converter: AVAudioConverter
-    private let wanted = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
-    private let send: @Sendable (Data) -> Void
-
-    init?(from format: AVAudioFormat, to send: @escaping @Sendable (Data) -> Void) {
-        guard let converter = AVAudioConverter(from: format, to: wanted) else { return nil }
-        // With echo cancellation there can be several channels; the first is the clean one.
-        if format.channelCount > 1 { converter.channelMap = [0] }
-        (self.format, self.converter, self.send) = (format, converter, send)
-    }
-
-    func install(on input: AVAudioInputNode) {
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in self.deliver(buffer) }
-    }
-
-    private func deliver(_ buffer: AVAudioPCMBuffer) {
-        let room = AVAudioFrameCount(Double(buffer.frameLength) * wanted.sampleRate / format.sampleRate) + 64
-        guard let out = AVAudioPCMBuffer(pcmFormat: wanted, frameCapacity: room) else { return }
-        nonisolated(unsafe) var given = false
-        var error: NSError?
-        // `.noDataNow`, not the end: the resampler goes on into the next buffer without a click.
-        converter.convert(to: out, error: &error) { _, status in
-            status.pointee = given ? .noDataNow : .haveData
-            defer { given = true }
-            return given ? nil : buffer
-        }
-        guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData?[0] else { return }
-        send(Data(bytes: samples, count: Int(out.frameLength) * 2))
-    }
-}
