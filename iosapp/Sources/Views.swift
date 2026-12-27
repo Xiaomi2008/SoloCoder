@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 struct RootView: View {
@@ -253,7 +252,6 @@ struct Composer: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var voice: VoiceMode
     @State private var text = ""
-    @State private var picks: [PhotosPickerItem] = []
     @State private var images: [Data] = []
     @State private var note: String?
     @FocusState private var focused: Bool
@@ -266,26 +264,10 @@ struct Composer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let note { Text(note).font(.footnote).foregroundStyle(.orange) }
-            if !images.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack {
-                        ForEach(Array(images.enumerated()), id: \.offset) { i, data in
-                            Image(uiImage: UIImage(data: data) ?? UIImage()).resizable().scaledToFill().frame(width: 60, height: 60)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                                .overlay(alignment: .topTrailing) {
-                                    Button("Remove picture", systemImage: "xmark.circle.fill") { images.remove(at: i) }
-                                        .labelStyle(.iconOnly).foregroundStyle(.white, .black.opacity(0.6)).padding(2)
-                                }
-                        }
-                    }
-                }
-            }
+            PictureStrip(images: $images)
             HStack(alignment: .bottom, spacing: 10) {
                 if store.chosen?.takesImages == true {
-                    PhotosPicker(selection: $picks, maxSelectionCount: 4, matching: .images) {
-                        Image(systemName: "photo").font(.title3).frame(width: 32, height: 36)
-                    }
-                    .accessibilityLabel("Add a picture")
+                    PictureButton { images += $0.compactMap { Picture.shrink($0) } }
                 }
                 MessageField(placeholder: "Message", text: $text, onPictures: paste).focused($focused)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
@@ -302,15 +284,6 @@ struct Composer: View {
         .padding(.horizontal, 12).padding(.vertical, 8)
         .frame(maxWidth: 760).frame(maxWidth: .infinity)
         .background(.bar)
-        .onChange(of: picks) { _, new in
-            guard !new.isEmpty else { return }
-            picks = []
-            Task {
-                for pick in new {
-                    if let data = try? await pick.loadTransferable(type: Data.self), let small = Self.shrink(data) { images.append(small) }
-                }
-            }
-        }
         .onChange(of: store.model) {
             note = nil
             if store.chosen?.takesImages != true { images = [] }
@@ -329,7 +302,7 @@ struct Composer: View {
             note = "This model can't read pictures. Choose another one at the top."
             return
         }
-        images += pictures.compactMap(Self.shrink)
+        images += pictures.compactMap { Picture.shrink($0) }
     }
 
     private func talk() {
@@ -337,18 +310,6 @@ struct Composer: View {
         let store = store, voice = voice
         voice.start("chat", send: { store.say($0) }, cancel: { store.stop() }, said: { store.said })
         store.onReply = { voice.observe($0) }
-    }
-
-    /// A photo as sent: at most 1280 points a side, or it is megabytes over the tunnel.
-    static func shrink(_ data: Data) -> Data? {
-        guard let image = UIImage(data: data) else { return nil }
-        let scale = min(1, 1280 / max(image.size.width, image.size.height))
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.8) { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
-        }
     }
 }
 

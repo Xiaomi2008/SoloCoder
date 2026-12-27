@@ -250,7 +250,7 @@ final class WatchRelay: NSObject {
 
     static func line(_ step: Step) -> WatchPage.Line? {
         let made: (WatchPage.Line.Kind, String)? = switch step.kind {
-        case .user: (.user, step.text)
+        case .user: (.user, step.text.isEmpty ? "Picture" : step.text)
         case .text: (.answer, step.text)
         case .thinking: nil
         case .note: (.note, step.text)

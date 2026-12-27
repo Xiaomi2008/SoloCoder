@@ -147,7 +147,12 @@ struct JobView: View {
     /// Nil until a new job's first request is sent.
     @State var session: String?
     @State private var text = ""
+    @State private var images: [Data] = []
+    @State private var note: String?
     @State private var sending = false
+
+    /// In one message: the Mac takes no more than 8 MB at once.
+    private static let mostPictures = 4
 
     private var run: MacStore.Run? { mac.working(session) }
     private var ask: Ask? { mac.asks.first { a in mac.runs.contains { $0.id == a.run && $0.session == session } } }
@@ -225,10 +230,13 @@ struct JobView: View {
                 }
                 .font(.caption).lineLimit(1)
             }
+            if let note { Text(note).font(.footnote).foregroundStyle(.orange) }
+            PictureStrip(images: $images)
             HStack(alignment: .bottom, spacing: 10) {
-                MessageField(placeholder: run == nil ? "Ask for something" : "Tell it something while it works", text: $text)
+                PictureButton(chosen: add)
+                MessageField(placeholder: run == nil ? "Ask for something" : "Tell it something while it works", text: $text, onPictures: add)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
-                if text.isEmpty {
+                if text.isEmpty, images.isEmpty {
                     Button("Voice mode", systemImage: "mic.circle.fill") { talk() }
                         .labelStyle(.iconOnly).font(.title).disabled(sending || mac.status != .connected || mac.folder.isEmpty)
                 } else {
@@ -238,10 +246,21 @@ struct JobView: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: 760)
+        .onChange(of: images.count) { old, new in if new < old { note = nil } }
     }
 
     private var ready: Bool {
-        !sending && mac.status == .connected && !mac.folder.isEmpty && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !sending && mac.status == .connected && !mac.folder.isEmpty
+            && (!images.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    /// Larger than in a chat: most are screenshots, with words to read. Any model may
+    /// be sent one, as the Mac does not know which can see; it asks a blind one again without.
+    private func add(_ pictures: [Data]) {
+        let small = pictures.compactMap { Picture.shrink($0, side: 1600) }
+        let room = Self.mostPictures - images.count
+        images += small.prefix(room)
+        note = small.count > room ? "At most \(Self.mostPictures) pictures in one message." : nil
     }
 
     private func talk() {
@@ -258,9 +277,12 @@ struct JobView: View {
     private func send() async {
         sending = true
         defer { sending = false }
-        let asked = text
-        text = ""
-        if let id = await mac.send(asked.trimmingCharacters(in: .whitespacesAndNewlines), to: session) { session = id } else if text.isEmpty { text = asked }
+        let asked = text, shown = images
+        (text, images, note) = ("", [], nil)
+        if let id = await mac.send(asked.trimmingCharacters(in: .whitespacesAndNewlines), to: session, images: shown) { session = id } else {
+            if text.isEmpty { text = asked }
+            if images.isEmpty { images = shown }
+        }
     }
 }
 
@@ -271,10 +293,20 @@ struct StepView: View {
     var body: some View {
         switch step.kind {
         case .user:
-            Text(step.text).textSelection(.enabled)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Color.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 18))
-                .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 40)
+            VStack(alignment: .trailing, spacing: 6) {
+                ForEach(Array(step.pictures.enumerated()), id: \.offset) { _, data in
+                    if let image = UIImage(data: data) {
+                        Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 220, maxHeight: 220)
+                            .clipShape(RoundedRectangle(cornerRadius: 14)).accessibilityLabel("Picture")
+                    }
+                }
+                if !step.text.isEmpty {
+                    Text(step.text).textSelection(.enabled)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Color.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 18))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 40)
         case .text: MarkdownText(source: step.text).frame(maxWidth: .infinity, alignment: .leading)
         case .thinking:
             DisclosureGroup("Thoughts", isExpanded: $open) {

@@ -35,6 +35,7 @@ from openagent.core.types import (
     ToolDef,
     ToolResultBlock,
     ToolUseBlock,
+    mime_type_of,
 )
 from openagent.provider.base import BaseProvider
 from openagent.providers import (
@@ -782,7 +783,7 @@ class AgentRunner:
             blocks: list[ContentBlock] = [
                 TextBlock(text=f"[The user added, while you were working]\n{text}")
             ] if text else []
-            blocks += [ImageBlock(data=data, mime_type="image/png") for data in images]
+            blocks += [ImageBlock(data=data, mime_type=mime_type_of(data)) for data in images]
             if blocks:
                 self._add_user_blocks(blocks)
             events.append(SteeringDelivered(run_id=run_id, steer_id=steer_id, text=text))

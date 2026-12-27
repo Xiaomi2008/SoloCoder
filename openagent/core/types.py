@@ -11,6 +11,14 @@ class TextBlock:
     type: Literal["text"] = "text"
 
 
+def mime_type_of(data: str) -> str:
+    """The kind of a base64 picture, by its first bytes; PNG when they say nothing."""
+    for start, kind in (("/9j/", "jpeg"), ("R0lGOD", "gif"), ("UklGR", "webp")):
+        if data.startswith(start):
+            return f"image/{kind}"
+    return "image/png"
+
+
 @dataclass
 class ImageBlock:
     """Image block for vision-capable models like Qwen3.5-VL.
