@@ -17,11 +17,16 @@ struct PairedMac: Codable, Equatable, Sendable {
         kSecAttrAccount: "paired-mac",
     ] }
 
+    /// The watch asks while the phone is locked in a pocket.
+    private static var access: CFString { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
+
     static func load() -> PairedMac? {
         var found: CFTypeRef?
         var query = item
         query[kSecReturnData] = true
         guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
+        // Pairings made before the watch app could be read only while the phone was unlocked.
+        SecItemUpdate(item as CFDictionary, [kSecAttrAccessible: access] as CFDictionary)
         return try? JSONDecoder().decode(PairedMac.self, from: data)
     }
 
@@ -30,7 +35,7 @@ struct PairedMac: Codable, Equatable, Sendable {
         guard let mac, let data = try? JSONEncoder().encode(mac) else { return }
         var new = item
         new[kSecValueData] = data
-        new[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        new[kSecAttrAccessible] = access
         SecItemAdd(new as CFDictionary, nil)
     }
 }
