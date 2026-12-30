@@ -17,6 +17,7 @@ from .types import (
     ToolResultBlock,
     ToolUseBlock,
     VideoBlock,
+    mime_type_of,
     text_message,
     tool_result_message,
 )
@@ -125,8 +126,9 @@ class Session:
         Args:
             text: Optional text content
             image_data: Optional base64-encoded image data
-            image_mime_type: MIME type for the image blocks
-            images: Further base64-encoded images, appended after ``image_data``
+            image_mime_type: MIME type of ``image_data``
+            images: Further base64-encoded images, appended after ``image_data``,
+                each of the kind its first bytes say
 
         Returns:
             Message with text and/or image blocks
@@ -136,9 +138,9 @@ class Session:
         if text:
             blocks.append(TextBlock(text=text))
 
-        for data in [image_data, *(images or ())]:
-            if data:
-                blocks.append(ImageBlock(data=data, mime_type=image_mime_type))
+        if image_data:
+            blocks.append(ImageBlock(data=image_data, mime_type=image_mime_type))
+        blocks += [ImageBlock(data=data, mime_type=mime_type_of(data)) for data in images or () if data]
 
         # If only image provided, wrap in user message
         if not blocks:

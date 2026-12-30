@@ -9,6 +9,8 @@ struct Step: Identifiable, Equatable {
     var text: String
     /// A tool's output.
     var output = ""
+    /// Sent from here with the words. The Mac does not send them back.
+    var pictures: [Data] = []
 }
 
 /// A session on the Mac: what was saved, then the runs the phone is following.
@@ -16,6 +18,8 @@ struct Job {
     var steps: [Step] = []
     /// The last event seen of each run, so a reconnect asks for the ones after it.
     var seen: [String: Int] = [:]
+    /// Pictures sent to a run that has not read them yet, by the message's id.
+    var steered: [String: [Data]] = [:]
     private var made = 0
 
     private mutating func add(_ kind: Step.Kind, _ text: String, id: String? = nil) {
@@ -23,7 +27,10 @@ struct Job {
         steps.append(Step(id: id ?? "\(made)", kind: kind, text: text))
     }
 
-    mutating func say(_ text: String) { add(.user, text) }
+    mutating func say(_ text: String, pictures: [Data] = []) {
+        add(.user, text)
+        steps[steps.count - 1].pictures = pictures
+    }
     mutating func note(_ text: String) { add(.note, text) }
 
     /// The saved chat, as `session.load` sends it.
@@ -68,7 +75,9 @@ struct Job {
         case "tool_call_failed": finish(text("tool_call_id"), text("error"), failed: true)
         case "background_task_started": note("Still running in the background. SoloCoder will carry on when it finishes.")
         case "background_task_finished": finish(text("tool_call_id"), text("output"), failed: text("state") != "completed")
-        case "steering_delivered": say(text("text"))
+        case "steering_delivered":
+            let pictures = steered.removeValue(forKey: text("steer_id")) ?? []
+            if text("text").isEmpty, pictures.isEmpty { note("Picture") } else { say(text("text"), pictures: pictures) }
         case "permission_resolved":
             if event["granted"] as? Bool == false { note(text("reason").isEmpty ? "Refused" : "Refused: " + text("reason")) }
         case "context_compaction_started": note("Shortening the conversation to make room…")

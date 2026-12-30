@@ -131,4 +131,56 @@ final class MacUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars.buttons["Auto-approve is off"].waitForExistence(timeout: 5))
         shot("4 off")
     }
+
+    /// `phone_server.py real`: one picture pasted and one from the library, then sent without a word.
+    @MainActor
+    func testPictures() throws {
+        guard let link = ProcessInfo.processInfo.environment["PICTURE_PAIRING_LINK"] else { throw XCTSkip("no Mac to talk to") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        func shot(_ name: String) {
+            let a = XCTAttachment(screenshot: app.screenshot())
+            (a.name, a.lifetime) = (name, .keepAlways)
+            add(a)
+        }
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: .init(width: 700, height: 300)).image {
+            UIColor.white.setFill()
+            $0.fill(.init(x: 0, y: 0, width: 700, height: 300))
+            ("PURPLE 4817" as NSString).draw(at: .init(x: 40, y: 100), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 90)])
+        }
+        app.launchEnvironment["APP_PAIRING_LINK"] = link
+        app.launchArguments = ["-tab", "mac", "-server", "example.invalid"]
+        app.launch()
+        XCTAssertTrue(app.buttons["New job"].waitForExistence(timeout: 20))
+        app.buttons["New job"].tap()
+        let field = app.textViews.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.press(forDuration: 1.2)
+        let item = app.menuItems["Paste"].waitForExistence(timeout: 2) ? app.menuItems["Paste"] : app.buttons["Paste"]
+        item.tap()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        XCTAssertTrue(app.buttons["Remove picture"].waitForExistence(timeout: 5))
+        shot("1 pasted")
+
+        app.buttons["Add a picture"].tap()
+        let photo = app.scrollViews.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 20))
+        sleep(1)
+        photo.tap()
+        let done = app.buttons["Add"].exists ? app.buttons["Add"] : app.buttons["Done"]
+        done.tap()
+        for _ in 0..<20 where app.buttons.matching(identifier: "Remove picture").count < 2 { usleep(500_000) }
+        XCTAssertEqual(app.buttons.matching(identifier: "Remove picture").count, 2)
+        shot("2 both")
+        app.buttons.matching(identifier: "Remove picture").element(boundBy: 1).tap()
+
+        field.tap()
+        field.typeText("Do not use any tool. Write out the word and number in this picture.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.images["Picture"].waitForExistence(timeout: 20))
+        shot("3 sent")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '4817'")).firstMatch.waitForExistence(timeout: 240))
+        shot("4 read")
+    }
 }

@@ -27,6 +27,10 @@ for is looked up in the contacts on the phone, and the model is not told the num
 * Leaving the app gives a running answer some seconds to finish, then it is stopped
   and can be asked again.
 
+**Pictures**, in both: paste one in the message box or choose from the library. My Mac takes up to
+four in a message. The Mac keeps them with the job but does not send them back, so a job opened
+again says "Picture" in their place.
+
 **Voice mode**, in both: the microphone button. Talk, and the answer is read aloud; talk over it, or
 press stop, and it stops. It uses the speech server on your GPU machine (`voice_server/`), which the
 phone reaches over Tailscale: put its Tailscale name in Settings → Voice mode. It takes the same

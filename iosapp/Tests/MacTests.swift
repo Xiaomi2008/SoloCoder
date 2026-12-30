@@ -51,6 +51,16 @@ final class MacTests: XCTestCase {
         XCTAssertEqual(job.steps.map(\.kind), [.user, .text, .tool(name: "read", state: .failed)])
     }
 
+    func testAPictureForARunIsShownWhenItIsRead() {
+        var job = Job()
+        job.steered["s"] = [Data([1])]
+        job.apply(["type": "steering_delivered", "run_id": "r", "seq": 1, "steer_id": "s", "text": ""])
+        job.apply(["type": "steering_delivered", "run_id": "r", "seq": 2, "steer_id": "from before a restart", "text": ""])
+        XCTAssertEqual(job.steps.map(\.kind), [.user, .note])
+        XCTAssertEqual(job.steps[0].pictures, [Data([1])])
+        XCTAssertTrue(job.steered.isEmpty)
+    }
+
     func testNothingIsHiddenInACommand() throws {
         let ask = try XCTUnwrap(Ask(["request_id": "a", "run_id": "r", "tool_name": "bash",
                                      "arguments": ["command": "ls \u{202E}x\u{200B}\n rm", "timeout": 5, "working_dir": "/etc"]]))
@@ -88,6 +98,19 @@ final class MacTests: XCTestCase {
         XCTAssertEqual(store.jobs[session]?.steps.map(\.kind), [.user, .tool(name: "bash", state: .done), .text])
         XCTAssertEqual(store.jobs[session]?.steps[1].output, "ran make test")
         XCTAssertEqual(asked, 1)
+
+        // Pictures: with words and without, in a new job and in one that is there.
+        let picture = Data("a picture".utf8)
+        let other = await store.send("What is this?", to: nil, images: [picture])
+        XCTAssertEqual(store.jobs[try XCTUnwrap(other)]?.steps.first?.pictures, [picture])
+        try await wait("asked again") { !store.asks.isEmpty }
+        await store.answer(store.asks[0], false)
+        try await wait("ended") { store.working(other) == nil }
+        _ = await store.send("", to: other, images: [picture, picture])
+        XCTAssertEqual(store.jobs[try XCTUnwrap(other)]?.steps.filter { $0.kind == .user }.map(\.pictures.count), [1, 2])
+        try await wait("asked about the second") { !store.asks.isEmpty }
+        await store.answer(store.asks[0], false)
+        try await wait("ended as well") { store.working(other) == nil && store.asks.isEmpty }
         try await wait("saved") { store.saved.contains { $0.id == session } }
         await store.open(session)
         XCTAssertEqual(store.jobs[session]?.steps.map(\.kind), [.user, .tool(name: "bash", state: .done), .text])

@@ -39,6 +39,8 @@ final class MacStore: ObservableObject {
 
     private var link: MacLink?
     private var loop: Task<Void, Never>?
+    /// What is being sent with pictures, for the job to show once its run is known.
+    private var outgoing: (text: String, pictures: [Data])?
     /// Asks for the person. Replaced in tests.
     var confirm: (String) async -> Bool = MacStore.face
 
@@ -198,7 +200,12 @@ final class MacStore: ObservableObject {
     }
 
     private func follow(_ run: Run) async {
-        if !run.prompt.isEmpty, jobs[run.session]?.seen[run.id] == nil { jobs[run.session]?.say(run.prompt) }
+        if jobs[run.session]?.seen[run.id] == nil {
+            if let sent = outgoing, sent.text == run.prompt {
+                outgoing = nil
+                jobs[run.session]?.say(sent.text, pictures: sent.pictures)
+            } else if !run.prompt.isEmpty { jobs[run.session]?.say(run.prompt) }
+        }
         let after = jobs[run.session]?.seen[run.id] ?? 0
         jobs[run.session]?.seen[run.id] = after
         do {
@@ -249,14 +256,23 @@ final class MacStore: ObservableObject {
     private func submit(_ text: String, to session: String?, images: [Data], spoken: Bool = false, aloud: Bool = true) async throws -> String? {
         if let run = working(session) {
             let answer = try await call("run.steer", ["run_id": run.id, "text": text, "images": images.map { $0.base64EncodedString() }])
-            if answer["accepted"] as? Bool == true { return run.session }
+            if answer["accepted"] as? Bool == true {
+                if !images.isEmpty, let id = answer["steer_id"] as? String { jobs[run.session]?.steered[id] = images }
+                return run.session
+            }
             throw MacError.said("It was just finishing. Send that again.")
         }
+        // A run needs words. These are the Mac app's, for a picture without any.
+        let text = text.isEmpty && !images.isEmpty ? "What is in this image?" : text
         var params: JSON = ["prompt": text, "working_dir": folder]
         if let session { params["session_id"] = session }
         if !model.isEmpty { params["model"] = model }
         if spoken { params["voice"] = true }
-        if !images.isEmpty { params["images"] = images.map { $0.base64EncodedString() } }
+        if !images.isEmpty {
+            params["images"] = images.map { $0.base64EncodedString() }
+            outgoing = (text, images)
+        }
+        defer { outgoing = nil }
         let answer = try await call("run.start", params)
         guard let id = answer["run_id"] as? String, let new = answer["session_id"] as? String else { return nil }
         if jobs[new] == nil { jobs[new] = Job() }

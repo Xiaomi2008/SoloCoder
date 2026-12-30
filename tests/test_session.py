@@ -145,6 +145,11 @@ class TestSerialization:
         msg = session.add_user_multimodal(text="Compare", images=["img1", "img2"])
         assert [b.data for b in msg.content if isinstance(b, ImageBlock)] == ["img1", "img2"]
 
+    def test_a_picture_is_labelled_as_what_it_is(self):
+        """The iPhone sends JPEGs, and a provider refuses one that is called a PNG."""
+        msg = Session().add_user_multimodal(images=["/9j/4AAQ", "iVBORw0K", "UklGRg", "R0lGODlh"])
+        assert [b.mime_type for b in msg.content] == ["image/jpeg", "image/png", "image/webp", "image/gif"]
+
     def test_save_and_load(self, tmp_path):
         session = Session(system_prompt="Test")
         session.add("user", "Hello")
