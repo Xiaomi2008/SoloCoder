@@ -49,6 +49,52 @@ final class MacUITests: XCTestCase {
         shot("6 list after")
     }
 
+    /// `phone_server.py job`, with a finger on the simulator's Face ID (`LOCK_PAIRING_LINK`): locked each time it is left.
+    @MainActor
+    func testTheLock() throws {
+        guard let link = ProcessInfo.processInfo.environment["LOCK_PAIRING_LINK"] else { throw XCTSkip("no Mac to talk to") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        func shot(_ name: String) {
+            let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            (a.name, a.lifetime) = (name, .keepAlways)
+            add(a)
+        }
+        app.launchEnvironment["APP_PAIRING_LINK"] = link
+        app.launchArguments = ["-tab", "mac", "-server", "example.invalid"]
+        app.launch()
+        XCTAssertTrue(app.buttons["New job"].waitForExistence(timeout: 20))
+        app.buttons["New job"].tap()
+        let field = app.textViews.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("half a thought")
+        shot("lock 1 open")
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        app.activate()
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for name in ["Allow", "OK"] where system.buttons[name].waitForExistence(timeout: 2) { system.buttons[name].tap() }
+        shot("lock 2 back")
+        // Whoever runs this shows the face after about 15 seconds.
+        print("LOCK SEEN")
+        XCTAssertTrue(app.staticTexts["My Mac is locked"].waitForExistence(timeout: 5))
+        // XCTest still lists what is behind it, and it cannot be used.
+        XCTAssertFalse(app.textViews.firstMatch.isEnabled)
+        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        for _ in 0..<60 where app.staticTexts["My Mac is locked"].exists { sleep(1) }
+        XCTAssertFalse(app.staticTexts["My Mac is locked"].exists)
+        XCTAssertTrue(app.textViews.firstMatch.isEnabled)
+        shot("lock 3 unlocked")
+        XCTAssertEqual(app.textViews.firstMatch.value as? String, "half a thought")
+        app.navigationBars.buttons.firstMatch.tap()  // the keyboard is over the tabs
+        sleep(1)
+        app.buttons["Chat"].firstMatch.tap()
+        app.buttons["My Mac"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["My Mac is locked"].waitForExistence(timeout: 5))
+        shot("lock 4 from the chat")
+    }
+
     /// `phone_server.py job`: approved as a whole, and asked all the same before it deletes.
     @MainActor
     func testAJobApprovedAsAWhole() throws {

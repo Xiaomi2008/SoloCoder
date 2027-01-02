@@ -29,6 +29,11 @@ final class MacStore: ObservableObject {
     /// The Mac does not ask about most edits and commands. Nil: SoloCoder there is too old for it.
     @Published private(set) var auto: Bool?
     @Published var problem: String?
+    /// The Mac's tab is covered until the person is checked, each time it is opened. The watch has its own check.
+    @Published private(set) var locked = true
+    @Published private(set) var unlocking = false
+    /// Once by itself each time: who cancels is not asked over and over.
+    private var offered = false
     /// Empty is the Mac's own choice.
     @Published var model: String { didSet { UserDefaults.standard.set(model, forKey: "mac-model") } }
     @Published var folder: String { didSet { UserDefaults.standard.set(folder, forKey: "mac-folder") } }
@@ -58,6 +63,7 @@ final class MacStore: ObservableObject {
         forget()
         PairedMac.save(paired)
         mac = paired
+        locked = false  // whoever scans the code has the Mac before them
         connect()
     }
 
@@ -68,6 +74,16 @@ final class MacStore: ObservableObject {
         mac = nil
         (folders, runs, asks, saved, models, jobs) = ([], [], [], [], [], [:])
         status = .unpaired
+    }
+
+    func lock() { (locked, offered) = (true, false) }
+
+    /// `asked`: the person tapped the button.
+    func unlock(asked: Bool = false) async {
+        guard mac != nil, locked, !unlocking, asked || !offered else { return }
+        (unlocking, offered) = (true, true)
+        if await confirm("Open your Mac's jobs and chats") { locked = false }
+        unlocking = false
     }
 
     /// Connects, and again after a loss, until `disconnect`.
