@@ -77,6 +77,7 @@ class Method(StrEnum):
     RUN_CANCEL = "run.cancel"
     RUN_STEER = "run.steer"
     RUN_PERMISSION_MODE = "run.permission_mode"
+    PILOT_PREPARE = "pilot.prepare"
     PERMISSION_RESPOND = "permission.respond"
     MODEL_LIST = "model.list"
     MODEL_PROBE = "model.probe"

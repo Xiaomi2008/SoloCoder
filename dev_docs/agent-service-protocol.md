@@ -70,9 +70,10 @@ forever. A new terminal event type is therefore additive, not breaking.
 | --- | --- | --- |
 | `hello` | `protocol_version`, `client`, `client_version` | handshake above |
 | `ping` | — | `{"pong": true, "server_time": float}` |
-| `run.start` | `prompt` (str), `working_dir` (str, **required**, absolute), `model` (str, optional `provider/model`), `session_id` (optional), `max_turns` (int), `permission_mode` (`allow_all`\|`allow_readonly`\|`ask`), `images` ([base64], optional), `reasoning_effort` (`none`\|`minimal`\|`low`\|`medium`\|`high`\|`xhigh`\|`max`, optional), `voice` (bool, optional: the reply will be spoken) | `{"run_id": …, "session_id": …, "model": "provider/model"}` |
+| `run.start` | `prompt` (str), `working_dir` (str, **required**, absolute), `model` (str, optional `provider/model`), `session_id` (optional), `max_turns` (int), `permission_mode` (`allow_all`\|`allow_readonly`\|`ask`), `images` ([base64], optional), `reasoning_effort` (`none`\|`minimal`\|`low`\|`medium`\|`high`\|`xhigh`\|`max`, optional), `voice` (bool, optional: the reply will be spoken), `pilot` (bool, optional: work this Mac's screen, see §4) | `{"run_id": …, "session_id": …, "model": "provider/model"}` |
 | `run.cancel` | `run_id` | `{"cancelled": true}` (the `run_cancelled` event follows on the stream) |
 | `run.steer` | `run_id`, `text`, `images` (optional) | `{"run_id":…, "accepted": bool, "steer_id": str\|null}` — queues a message for the running agent's next turn (after the tool call in progress); `steering_delivered` follows when it goes in. `accepted: false` once the run has decided to end: start a run with the message instead |
+| `pilot.prepare` | `model` (optional) | `{"ready": bool, "model": …, "problem": str\|null}` — asks macOS for what `pilot` runs need and wakes the model |
 | `run.permission_mode` | `run_id`, `permission_mode` | `{"run_id": …, "permission_mode": str}` — changes the live run’s gate and file-tool scope |
 | `permission.respond` | `request_id`, `granted` (bool), `scope` (`once`\|`session`\|`never`) | `{"ok": true, "granted": bool, "scope": str}` |
 | `model.list` | `discover` (bool) | `{"models":[ModelRef…], "policy":…, "default_model":…, "selected":…}` |
@@ -191,7 +192,18 @@ Ordering guarantees the UI is written against:
    for 10K tokens on Basalt), so a client keeps it set for a whole voice
    session rather than toggling it per message.
 
-8. `browser_frame` (`run_id`, `data` base64 JPEG, `url`, `title`, `width`,
+9. `pilot: true` on `run.start` works this Mac's screen instead of coding
+   (`openagent/pilot`): the model is shown a picture and writes one command a
+   line, each run as its line ends. Its events are the usual ones: every command
+   is a `computer` tool call with `arguments.command` in words, what it says is a
+   message, and `run.steer` stops the model mid-line and asks again. It asks
+   (`permission_requested`, `tool_name: "computer"`) only about what cannot be
+   undone, in every `permission_mode`; a client must put these to the person and
+   never answer them itself. A run ends in `run_cancelled` when the person presses
+   Esc twice or uses the mouse or keyboard. Local clients only: a paired phone's
+   `pilot` is dropped. `voice` and `reasoning_effort` have no effect on it.
+
+10. `browser_frame` (`run_id`, `data` base64 JPEG, `url`, `title`, `width`,
    `height`) is the agent's browser, live, on a service started with
    `--browser-use`. Chromium screencasts only while the page changes; the
    service sends at most ~4 a second and only the newest — a client that falls

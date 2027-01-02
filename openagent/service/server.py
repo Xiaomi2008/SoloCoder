@@ -38,6 +38,9 @@ from typing import Any
 from openagent.core.session import Session
 from openagent.core.task_manager import TaskManager, session_task_manager
 from openagent.core.tool import ToolContext
+from openagent.core.types import ImageBlock, Message, TextBlock
+from openagent.pilot import hands as pilot_hands
+from openagent.pilot.runner import PilotRunner
 from openagent.provider.auth.tokens import AuthRequired
 from openagent.provider.auth.broker import AuthBroker
 from openagent.provider.catalog import ModelCatalog
@@ -149,7 +152,7 @@ def _voice_note() -> str:
 @dataclass
 class _Run:
     run_id: str
-    runner: AgentRunner
+    runner: AgentRunner | PilotRunner
     provider: Any
     session: Session
     session_id: str
@@ -419,6 +422,7 @@ class AgentService:
         self._todos: dict[str, TaskManager] = {}
         #: The one browser and screen the machine has, for one run at a time.
         self._device_lock = asyncio.Lock()
+        self._hands = pilot_hands.Hands()
         #: Models whose server refused an image: their runs send none.
         self._blind_models: set[str] = set()
         #: The ``RemoteHost``, when this service has one.
@@ -478,6 +482,7 @@ class AgentService:
         remote, self.remote = self.remote, None
         if remote is not None:
             await remote.stop()
+        await self._hands.close()
         if server is not None:
             server.close()
             # ``Server.wait_closed()`` waits for connection handlers to finish,
@@ -610,6 +615,7 @@ class AgentService:
             Method.RUN_CANCEL: self._run_cancel,
             Method.RUN_STEER: self._run_steer,
             Method.RUN_PERMISSION_MODE: self._run_permission_mode,
+            Method.PILOT_PREPARE: self._pilot_prepare,
             Method.PERMISSION_RESPOND: self._permission_respond,
             Method.MODEL_LIST: self._model_list,
             Method.MODEL_PROBE: self._model_probe,
@@ -700,6 +706,25 @@ class AgentService:
     def session_busy(self, session_id: str) -> bool:
         return session_id in self._live
 
+    async def _pilot_prepare(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
+        """The person turned computer control on: ask macOS for what is missing, and wake the model."""
+        if conn.remote or not pilot_hands.available():
+            raise RpcError(ErrorCode.INVALID_PARAMS, "this Mac's screen cannot be worked from here")
+        ref = await self._resolve_model(params.get("model"))
+        try:
+            await self._hands.check_allowed()
+            look = await self._hands.look(side=224)
+        except pilot_hands.HandsError as error:
+            return {"ready": False, "model": ref.key, "problem": str(error)}
+        provider = await self._build_provider(ref)
+        # A picture, because a local server often does not say which of its models see.
+        hello = [ImageBlock(data=look.jpeg, mime_type="image/jpeg"), TextBlock(text="Say OK.")]
+        try:
+            await provider.chat([Message(role="user", content=hello)], None, "", max_tokens=16, reasoning_effort="none")
+        except Exception as error:  # whatever a provider's client raises
+            return {"ready": False, "model": ref.key, "problem": f"{ref.key} did not answer about a picture: {error}"}
+        return {"ready": True, "model": ref.key, "problem": None}
+
     async def _run_start(self, conn: Connection, params: dict[str, Any]) -> dict[str, Any]:
         # The callback after a background task. Racing the person's own prompt is
         # normal, and that prompt's run delivers the result, so finding nothing
@@ -742,6 +767,13 @@ class AgentService:
         if not isinstance(voice, bool):
             raise RpcError(ErrorCode.INVALID_PARAMS, "voice must be true or false")
 
+        pilot = params.get("pilot", False)
+        if not isinstance(pilot, bool):
+            raise RpcError(ErrorCode.INVALID_PARAMS, "pilot must be true or false")
+        if pilot and (conn.remote or not pilot_hands.available()):
+            # A phone may start work on this Mac, but not move its mouse.
+            raise RpcError(ErrorCode.INVALID_PARAMS, "this Mac's screen cannot be worked from here")
+
         max_turns = params.get("max_turns", self.settings.max_turns)
         if not isinstance(max_turns, int) or max_turns < 1:
             raise RpcError(ErrorCode.INVALID_PARAMS, "max_turns must be a positive integer")
@@ -776,11 +808,21 @@ class AgentService:
                 if resume
                 else Session(system_prompt=self._system_prompt())
             )
-            session.model = ref.key
+            if not pilot or not session.model:  # a coding session worked by voice for a moment stays with its model
+                session.model = ref.key
             provider = await self._build_provider(ref)
             run_id = next_id("run")
             background = self._jobs_for(conn, session_id)
-            runner = AgentRunner(
+            runner: Any = PilotRunner(
+                provider,
+                hands=self._hands,
+                session=session,
+                # Never the run's own mode: what it asks about cannot be undone.
+                ask_person=conn.ask_permission,
+                device_lock=self._device_lock,
+                session_id=session_id,
+                next_id=next_id,
+            ) if pilot else AgentRunner(
                 provider,
                 session=session,
                 tools=self._tools(ref, devices=not conn.remote),
@@ -971,8 +1013,9 @@ class AgentService:
                 f"permission_mode must be one of {', '.join(PERMISSION_MODES)}",
                 {"permission_mode": mode},
             )
-        run.runner.permission_gate = conn.run_gate(mode)
-        run.runner.tool_context.enforce_scope = conn.run_scope(mode)
+        if isinstance(run.runner, AgentRunner):  # a pilot run asks about the same few in every mode
+            run.runner.permission_gate = conn.run_gate(mode)
+            run.runner.tool_context.enforce_scope = conn.run_scope(mode)
         return {
             "run_id": run.run_id,
             "permission_mode": mode,

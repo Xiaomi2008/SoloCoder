@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import json
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -1247,3 +1248,58 @@ async def test_voice_must_be_a_boolean(connected: ServiceClient, workdir: Path):
             Method.RUN_START, {"prompt": "go", "working_dir": str(workdir), "voice": "yes"}
         )
     assert exc.value.code == ErrorCode.INVALID_PARAMS
+
+
+def _pilot_hands(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **screen: Any) -> Path:
+    """A service whose screen helper is a script."""
+    from openagent.pilot import hands
+
+    helper, log = tmp_path / "solocoder-hands", tmp_path / "hands.log"
+    script = Path(__file__).parents[1] / "pilot" / "fake_hands.py"
+    helper.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' '{log}' '{json.dumps(screen)}'\n")
+    helper.chmod(0o755)
+    monkeypatch.setenv("OPENAGENT_HANDS", str(helper))
+    monkeypatch.setattr(hands.sys, "platform", "darwin")
+    return log
+
+
+async def test_a_pilot_run_works_the_screen_and_asks_even_in_allow_all(
+    harness: Harness, workdir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    log = _pilot_hands(monkeypatch, tmp_path, **{"1000": "Send"})
+    service = await harness.serve(
+        provider_factory=harness.script([text_turn('press cmd+n\nclick 500 500 "Send"\n'), text_turn('done "Sent."')]),
+        permission_timeout=5,
+    )
+    client = await harness.connect(service)
+    assert (await client.call(Method.RUN_START, {"prompt": "x", "working_dir": str(workdir), "pilot": False}))["run_id"]
+    await collect_events(client)
+    started = await client.call(
+        Method.RUN_START, {"prompt": "send it", "working_dir": str(workdir), "pilot": True, "permission_mode": "allow_all"}
+    )
+    seen = []
+    async with asyncio.timeout(TIMEOUT):
+        async for event in client.events():
+            seen.append(event)
+            if event.type == "permission_requested":
+                assert event.tool_name == "computer" and "Send" in event.reason
+                await client.call(Method.PERMISSION_RESPOND, {"request_id": event.request_id, "granted": True, "scope": "session"})
+    assert seen[-1].type == "run_completed" and seen[-1].result.output_text == "Sent."
+    assert [json.loads(line)["do"] for line in log.read_text().splitlines()].count("click") == 1
+    loaded = await client.call(Method.SESSION_LOAD, {"session_id": started["session_id"]})
+    assert [m["role"] for m in loaded["messages"]] == ["user", "assistant"]
+
+
+async def test_pilot_prepare_says_which_permission_is_missing(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _pilot_hands(monkeypatch, tmp_path, accessibility=False)
+    client = await harness.connect(await harness.serve())
+    answer = await client.call(Method.PILOT_PREPARE, {})
+    assert answer["ready"] is False and "Accessibility" in answer["problem"]
+
+
+async def test_no_pilot_without_the_helper(connected: ServiceClient, workdir: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENAGENT_HANDS", "/nowhere")
+    with pytest.raises(RpcError):
+        await connected.call(Method.RUN_START, {"prompt": "go", "working_dir": str(workdir), "pilot": True})
