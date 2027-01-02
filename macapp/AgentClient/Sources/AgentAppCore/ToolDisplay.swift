@@ -116,6 +116,8 @@ public struct ToolDisplay: Equatable, Sendable {
         case "click", "double_click":
             let at = (field("x").flatMap { x in field("y").map { y in "(\(x), \(y))" } }) ?? "the screen"
             out = "\(running ? "Clicking" : "Clicked") \(tool == "double_click" ? "double " : "")\(at)"
+        case "computer":
+            out = field("command").map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Working the screen"
         case "move_mouse":
             out = running ? "Moving the pointer" : "Moved the pointer"
         case "scroll":

@@ -28,6 +28,7 @@ let package = Package(
         .library(name: "AgentAppCore", targets: ["AgentAppCore"]),
         .library(name: "AgentAppUI", targets: ["AgentAppUI"]),
         .executable(name: "solocoder", targets: ["AgentApp"]),
+        .executable(name: "solocoder-hands", targets: ["Hands"]),
         .executable(name: "ui-preview", targets: ["UIPreview"]),
         .executable(name: "ui-cost", targets: ["UICost"]),
         .executable(name: "agent-checks", targets: ["AgentClientChecks"]),
@@ -47,6 +48,8 @@ let package = Package(
             dependencies: ["AgentClient", "AgentAppCore", .product(name: "SwiftMath", package: "SwiftMath")]
         ),
         .executableTarget(name: "AgentApp", dependencies: ["AgentClient", "AgentAppCore", "AgentAppUI"]),
+        // Pilot mode's eyes and hands: a helper the agent service starts.
+        .executableTarget(name: "Hands", swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(
             name: "UIPreview",
             dependencies: ["AgentClient", "AgentAppCore", "AgentAppUI"]

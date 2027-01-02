@@ -23,6 +23,9 @@ import Foundation
 /// * **A noisy place** (`steady`). Nothing is interrupted, cancelled or steered by
 ///   sound alone while the agent works or speaks, nor by a scrap such as "oh" or
 ///   "okay": it takes a few words, or one such as "stop".
+/// * **Working the Mac** (`piloting`). Talking stops the voice but not the work:
+///   what is said goes to the run, which changes course at once. Only a turn that
+///   is nothing but "stop" cancels it.
 public struct VoiceTurns: Sendable {
     public enum Action: Equatable, Sendable {
         /// Stop playback and drop every sentence queued for speech.
@@ -51,6 +54,8 @@ public struct VoiceTurns: Sendable {
     public var steady = false
     /// While it works or speaks nothing said counts; the stop button still does.
     public var deaf = false
+    /// The run works the person's Mac, and they talk it through.
+    public var piloting = false
     /// Speech began during the reply, or just after it, and may be its echo.
     /// When `steady`, also at any time the agent is busy, and may be noise.
     public private(set) var unconfirmed = false
@@ -81,17 +86,23 @@ public struct VoiceTurns: Sendable {
             unconfirmed = true
             return []
         }
-        return interrupted(at: now)
+        return interrupted(at: now, stopping: false)
     }
 
     /// The words so far of a turn.
     public mutating func heardSoFar(_ text: String, at now: Date) -> [Action] {
+        if piloting, runActive, !talkedOver, !deaf, OwnVoice.isStop(text) { return halt(at: now) }
         guard unconfirmed, counts(text, finished: false) else { return [] }
-        return interrupted(at: startedAt ?? now)
+        return interrupted(at: startedAt ?? now, stopping: false)
     }
 
-    /// The person is talking, or pressed stop.
-    public mutating func interrupted(at now: Date) -> [Action] {
+    /// "Stop", while it works the Mac: at once, without waiting for the turn to end.
+    private mutating func halt(at now: Date) -> [Action] {
+        interrupted(at: now, stopping: true)
+    }
+
+    /// The person is talking, or pressed stop (`stopping`).
+    public mutating func interrupted(at now: Date, stopping: Bool = true) -> [Action] {
         unconfirmed = false
         hearing = true
         var actions: [Action] = []
@@ -101,7 +112,7 @@ public struct VoiceTurns: Sendable {
             speaking = false
         }
         let young = runStartedAt.map { now.timeIntervalSince($0) < splitWindow } ?? false
-        if runActive, !talkedOver, wasSpeaking || young {
+        if runActive, !talkedOver, piloting ? stopping : wasSpeaking || young {
             actions.append(.cancelRun)
             talkedOver = true
             sentences = SpokenSentences()
@@ -113,11 +124,12 @@ public struct VoiceTurns: Sendable {
         if unconfirmed {
             unconfirmed = false
             guard counts(text, finished: true) else { return [] }
-            return interrupted(at: startedAt ?? now) + turnEnded(text, at: now)
+            return interrupted(at: startedAt ?? now, stopping: false) + turnEnded(text, at: now)
         }
         hearing = false
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !steady || !OwnVoice.isHum(text) else { return [] }
+        guard !text.isEmpty, !steady && !piloting || !OwnVoice.isHum(text) else { return [] }
+        if piloting, OwnVoice.isStop(text) { return runActive && !talkedOver ? halt(at: now) : [] }
         if runActive, talkedOver {
             held.append(text)
             return []

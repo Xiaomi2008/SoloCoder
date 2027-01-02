@@ -69,6 +69,7 @@ public final class VoiceSocket: @unchecked Sendable {
         switch task.closeCode.rawValue {
         case 1008: return "the speech server refused the API key"
         case 1011: return "the speech server has no listening models loaded"
+        case 1013: return "live mode is in use on another device"
         default: break
         }
         if let response = task.response as? HTTPURLResponse, response.statusCode == 403 || response.statusCode == 401 {
@@ -82,11 +83,13 @@ public enum VoiceServerError: Error, CustomStringConvertible {
     case closed(String)
     case notConfigured
     case badURL(String)
+    case unreachable(String)
 
     public var description: String {
         switch self {
         case .closed(let why): return why
         case .notConfigured: return "set the speech server in Settings → Voice mode"
+        case .unreachable(let host): return "no answer from the speech server at \(host). Check that it is on, and its address in Settings → Voice mode"
         case .badURL(let url): return "not a speech server address: \(url) (want ws://host:8160)"
         }
     }
@@ -140,6 +143,14 @@ public enum VoiceServerSettings {
         parts.path = path
         guard let url = parts.url else { throw VoiceServerError.badURL(typed) }
         return url
+    }
+
+    /// Live mode's own server runs beside the speech server, ten ports up: 8170.
+    public static func liveEndpoint(_ typed: String) throws -> URL {
+        let speech = try endpoint(typed, path: "/v1/live")
+        guard var parts = URLComponents(url: speech, resolvingAgainstBaseURL: false), let port = parts.port else { return speech }
+        parts.port = port + 10
+        return parts.url ?? speech
     }
 
     public static var hasKey: Bool { apiKey != nil }

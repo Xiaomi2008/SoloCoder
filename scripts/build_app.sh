@@ -53,7 +53,8 @@ DEPS="$DEPS pyautogui pillow pyobjc-framework-Quartz pyobjc-framework-Cocoa"
 build_app_binary() {
     mkdir -p "$ROOT/.build"
     local log="$ROOT/.build/swift-release.log"
-    if ! swift build --package-path "$PKG" -c release --product solocoder > "$log" 2>&1; then
+    if ! { swift build --package-path "$PKG" -c release --product solocoder &&
+           swift build --package-path "$PKG" -c release --product solocoder-hands; } > "$log" 2>&1; then
         echo "swift build failed; full output:" >&2
         cat "$log" >&2
         exit 1
@@ -163,12 +164,14 @@ while [[ $# -gt 0 ]]; do
             copy_app_source
             [[ -f "$APP/Contents/MacOS/SoloCoder" ]] || { echo "no bundle to update; run without --binary first" >&2; exit 1; }
             cp "$PKG/.build/release/solocoder" "$APP/Contents/MacOS/SoloCoder"
+            cp "$PKG/.build/release/solocoder-hands" "$APP/Contents/MacOS/solocoder-hands"
             copy_app_resources
             copy_app_icon
             copy_echo_model
             # A bundle built before the icon existed has no key naming it.
             /usr/libexec/PlistBuddy -c "Print :CFBundleIconFile" "$APP/Contents/Info.plist" >/dev/null 2>&1 ||
                 /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP/Contents/Info.plist"
+            codesign --force --sign "$SIGN" --timestamp=none "$APP/Contents/MacOS/solocoder-hands" >/dev/null
             codesign --force --sign "$SIGN" --timestamp=none "$APP/Contents/MacOS/SoloCoder" >/dev/null
             codesign --force --sign "$SIGN" --entitlements "$ROOT/macapp/entitlements.plist" --timestamp=none "$APP" >/dev/null
             codesign --verify --deep --strict "$APP" && echo "==> $APP"
@@ -210,6 +213,7 @@ echo "==> bundle"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/sidecar"
 cp "$PKG/.build/release/solocoder" "$APP/Contents/MacOS/SoloCoder"
+cp "$PKG/.build/release/solocoder-hands" "$APP/Contents/MacOS/solocoder-hands"
 
 # The sidecar: the interpreter, and the project's own source. `cp -R` of the
 # interpreter keeps its symlinks (`bin/python3` → `python3.14`), which is what
@@ -289,6 +293,7 @@ find "$APP/Contents/Resources/sidecar/python/bin" -type f -print0 |
     while IFS= read -r -d '' item; do
         codesign --force --sign - --timestamp=none "$item" >/dev/null 2>&1 || true
     done
+codesign --force --sign "$SIGN" --timestamp=none "$APP/Contents/MacOS/solocoder-hands"
 codesign --force --sign "$SIGN" --timestamp=none "$APP/Contents/MacOS/SoloCoder"
 codesign --force --sign "$SIGN" --entitlements "$ENTITLEMENTS" --timestamp=none "$APP"
 codesign --verify --deep --strict --verbose=1 "$APP" 2>&1 | tail -1

@@ -19,12 +19,15 @@ public final class WorkingPill {
     private var panel: NSPanel?
     private var observers: [NSObjectProtocol] = []
     private var running: AnyCancellable?
+    private var piloting: AnyCancellable?
+    private var isPilot = false
     private var isRunning = false
 
     public init(model: AppModel) {
         self.model = model
         let center = NotificationCenter.default
-        for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+        for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+                     NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
             observers.append(
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.update() }
@@ -40,10 +43,17 @@ public final class WorkingPill {
                 self?.isRunning = running
                 self?.update()
             }
+        piloting = model.$pilot
+            .removeDuplicates()
+            .sink { [weak self] on in
+                self?.isPilot = on
+                self?.update()
+            }
     }
 
     private func update() {
-        if NSApp.isHidden && isRunning {
+        // Working the Mac by voice it stays up between requests: the mic is on.
+        if isPilot && !NSApp.isActive || NSApp.isHidden && (isRunning || isPilot) {
             present()
         } else {
             panel?.orderOut(nil)
@@ -79,14 +89,34 @@ public final class WorkingPill {
         panel.hasShadow = true
         panel.sharingType = .none
         panel.isMovableByWindowBackground = true
-        panel.contentView = NSHostingView(rootView: WorkingPillView().environmentObject(model))
+        panel.contentView = NSHostingView(rootView: WorkingPillView(voice: model.voice, live: model.live).environmentObject(model))
         return panel
     }
 }
 
 struct WorkingPillView: View {
     @EnvironmentObject var model: AppModel
+    @ObservedObject var voice: VoiceMode
+    @ObservedObject var live: LiveMode
     @State private var pulse = false
+
+    private var title: String {
+        guard model.pilot else { return "SoloCoder is using your computer" }
+        if model.pilotPreparing, !live.isOn { return "Getting ready…" }
+        if model.transcript.state.isRunning { return "Working · Esc twice stops" }
+        if live.isOn { return live.title }
+        if voice.phase == .starting { return "Connecting…" }
+        return voice.isOn ? "Listening" : "Not listening"
+    }
+
+    /// Working by voice: the person's words as they come, what is being done, then the answer.
+    private var pilotDetail: String {
+        if live.phase == .speaking || live.phase == .starting { return live.detail }
+        if let problem = voice.problem, !voice.isOn, !live.isOn { return problem }
+        if !voice.heard.isEmpty { return voice.heard }
+        if model.transcript.state.isRunning { return activity }
+        return model.transcript.finalText ?? "Say what to do on your Mac"
+    }
 
     /// The latest tool call, "Took a screenshot" or "Running: open -a …";
     /// "Thinking…" between calls.
@@ -108,21 +138,28 @@ struct WorkingPillView: View {
                 .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulse)
                 .onAppear { pulse = true }
             VStack(alignment: .leading, spacing: 1) {
-                Text("SoloCoder is using your computer")
+                Text(title)
                     .font(.system(size: 12, weight: .semibold))
-                Text(activity)
+                Text(model.pilot ? pilotDetail : activity)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            .frame(maxWidth: 240, alignment: .leading)
+            .frame(width: model.pilot ? 300 : nil, alignment: .leading)
+            .frame(maxWidth: model.pilot ? 300 : 240, alignment: .leading)
             Button("Show") { AppModel.revealIfHidden() }
                 .buttonStyle(PillButtonStyle(prominent: false))
                 .help("Bring SoloCoder back; the run keeps going")
-            Button("Stop") { model.cancel() }
-                .buttonStyle(PillButtonStyle(prominent: true))
-                .help("Stop the run")
+            if model.pilot, !model.transcript.state.isRunning {
+                Button("End") { model.togglePilot() }
+                    .buttonStyle(PillButtonStyle(prominent: false))
+                    .help("Stop listening (⌃⌥Space)")
+            } else {
+                Button("Stop") { model.cancel() }
+                    .buttonStyle(PillButtonStyle(prominent: true))
+                    .help("Stop the run")
+            }
         }
         .padding(.leading, 14)
         .padding(.trailing, 8)

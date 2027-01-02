@@ -20,6 +20,7 @@ public enum Wire {
         "hello",
         "model.add_endpoint", "model.list", "model.probe", "model.remove_endpoint", "model.select",
         "permission.respond",
+        "pilot.prepare",
         "ping",
         "run.cancel", "run.permission_mode", "run.start", "run.steer",
         "session.delete", "session.list", "session.load", "session.save",

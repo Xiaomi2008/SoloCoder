@@ -11,6 +11,28 @@ func voiceChecks(_ checks: Checks) {
     ownVoiceChecks(checks)
     echoCancellerChecks(checks)
     audioExceptionChecks(checks)
+    liveHandsChecks(checks)
+}
+
+private func liveHandsChecks(_ checks: Checks) {
+    var hands = LiveHands()
+    checks.equal(hands.asked("new", " Open Safari "), [.send("Open Safari")], "live: a request starts a run")
+    checks.equal(hands.asked("also", "in a new window"), [], "while the run starts, more waits")
+    checks.equal(hands.runStarted(), [.send("in a new window")], "and goes to it once it has started")
+    checks.equal(hands.asked("new", "Open Mail"), [.send("Open Mail")], "a run going on takes the next request")
+    checks.equal(hands.asked("replace", "Open Notes"), [.stopSpeaking, .cancelRun], "another request instead stops it first")
+    checks.equal(hands.asked("new", "write milk"), [], "what follows waits as well")
+    checks.equal(hands.runEnded(), [.send("Open Notes\nwrite milk")], "then both go out as one")
+    checks.equal(hands.asked("stop", ""), [.stopSpeaking], "stop, before the run has started")
+    checks.equal(hands.runStarted(), [.cancelRun], "stops it when it has")
+    checks.equal(hands.runEnded(), [], "and nothing is left over")
+    checks.equal(hands.asked("stop", ""), [.stopSpeaking], "stop with nothing going on is only quiet")
+    checks.equal(hands.asked("replace", "Open Maps"), [.stopSpeaking, .send("Open Maps")], "nor is there anything to wait for then")
+    checks.equal(hands.asked("new", ""), [], "a request with no words is none")
+    hands = LiveHands()
+    hands.refused("Open Mail")
+    checks.equal(hands.runStarted(), [.send("Open Mail")], "one refused because a typed run was starting goes to that run")
+    checks.equal((try? VoiceServerSettings.liveEndpoint("gpu-box"))?.absoluteString, "ws://gpu-box:8170/v1/live", "live mode's server is ten ports up")
 }
 
 private func ownVoiceChecks(_ checks: Checks) {
@@ -327,6 +349,31 @@ private func voiceTurnChecks(_ checks: Checks) {
     idle.steady = true
     checks.equal(idle.speechStarted(at: noon) + idle.turnEnded("嗯。", at: noon), [], "a hum is not sent")
     checks.equal(idle.speechStarted(at: noon) + idle.turnEnded("Yes.", at: noon), [.send("Yes.")], "a short answer is")
+
+    // Working the Mac: talking changes its course, and only "stop" ends it.
+    func piloting(speaking: Bool = false) -> VoiceTurns {
+        var t = VoiceTurns()
+        t.piloting = true
+        t.runStarted(at: noon)
+        if speaking { _ = t.answerDelta("Your mail is open now. ") }
+        return t
+    }
+    var pilot = piloting()
+    checks.equal(pilot.speechStarted(at: noon + 1) + pilot.heardSoFar("and then", at: noon + 1) + pilot.turnEnded("and then open the first one", at: noon + 2),
+                 [.send("and then open the first one")], "more words within a second go to the work, which goes on")
+    pilot = piloting(speaking: true)
+    checks.equal(pilot.speechStarted(at: noon + 1) + pilot.turnEnded("no, the other one", at: noon + 2), [.stopSpeaking, .send("no, the other one")], "talking over its voice stops only the voice")
+    for word in ["Stop.", "stop stop", "Stop it!", "停。", "停下来", "停停", "取消。"] {
+        pilot = piloting()
+        checks.equal(pilot.speechStarted(at: noon + 9) + pilot.heardSoFar(word, at: noon + 9), [.cancelRun], "“\(word)” ends it before the turn does")
+        checks.equal(pilot.turnEnded(word, at: noon + 10) + pilot.runEnded(), [], "and is not itself a request")
+    }
+    for words in ["stop the music", "停止播放音乐", "don't stop"] {
+        pilot = piloting()
+        checks.equal(pilot.speechStarted(at: noon + 9) + pilot.turnEnded(words, at: noon + 10), [.send(words)], "“\(words)” is a request")
+    }
+    pilot = piloting()
+    checks.equal(pilot.interrupted(at: noon + 1), [.cancelRun], "the button ends it")
 
     var v = VoiceTurns()
     checks.equal(v.speechStarted(at: at(0)), [], "speech with nothing going on does nothing yet")

@@ -28,7 +28,7 @@ AgentClient/
     AppModel.swift                runs, permissions, models, sessions
     Commands.swift                the command palette's search and ranking
     Sidecar.swift                 spawns the service in development
-    Voice/                        voice mode (see below)
+    Voice/                        voice mode and live mode (see below)
       SpokenSentences.swift       a streaming answer -> sentences worth saying
       VoiceTurns.swift            who talks when: barge-in, split turns, steering
       VoiceServer.swift           the speech server's sockets, address and key
@@ -63,6 +63,60 @@ at.
 Settings → iPhone remote control lets a paired iPhone ([`iosapp/`](../iosapp/README.md)) start and
 approve work here, over Tailscale. Off by default. The service does it
 (`openagent/service/remote.py`); `RemoteControlForm` is the switch, the folders and the code.
+
+## Working the Mac by voice
+
+The pointer button beside the mic, or ⌃⌥Space from any app, turns on computer control:
+what is said (or typed) moves the mouse and types, about a second behind the words, and
+more words change its course while it works. "Stop", Esc twice, or taking the mouse
+ends it.
+
+* The service's `openagent/pilot` runs it: a picture of the screen goes to the model,
+  which writes one command a line, each run as its line ends; then it looks again.
+  Qwen4-35B-A3B is used when a server has it, otherwise the model chosen in the app,
+  which has to read pictures. The pictures go to that model's server and are not kept.
+* `Sources/Hands` is the helper that takes the pictures and moves the mouse, a program
+  of its own beside the app's (`solocoder-hands`). It needs Accessibility and Screen
+  Recording for SoloCoder. SoloCoder's own windows are never in the pictures.
+* Sending, deleting, buying and the like are asked about first in every approval mode,
+  Auto included, and answered on screen, never by voice. So is typing in a terminal. It never types in a
+  password field, and never touches SoloCoder's windows, macOS's own permission
+  prompts, or the Privacy & Security settings (`pilot/safety.py`).
+* In a game built by NX2Apple, what says plainly which controls to use ("run forward for
+  3 seconds", "跳两下", "then jump") becomes key presses with no model in between
+  (`pilot/games.py`). "Jump" joins a run, another way replaces it, "stop" lets go; so do Esc
+  twice, taking the mouse, another app coming to the front, and 10 seconds. A goal ("go to
+  the golden platform") goes to the model, which points at the character and the target and
+  has the way worked out for it, looking again while the character still walks: for calm places
+  only. It is shown the last second as a small clip beside the picture (`Sources/Hands/Film.swift`),
+  because a picture does not say which way a thing moves; a server that takes no video gets the picture. The keys
+  are NX2Apple's defaults.
+* "Play Mario", "open NX2Apple and play the game": a game that runs behind another window is brought
+  forward, one that does not run is started from NX2Apple, and then it plays (`games.wants`).
+* "Play the game" (or "自己玩") has it play alone until "stop", the mouse, another app in front, or
+  20 minutes (`prompts/play.md`, `PilotRunner._play_alone`): it picks goals, gives up on those that
+  do not work, and explores; it does not win fights. The save is copied to `~/.openagent/game-saves`
+  first, the last ten kept, and without a copy it does not play. Words said meanwhile are its new goal.
+* The idea of one command per line is
+  [Freefall](https://github.com/walidboulanouar/freefall)'s (MIT), and showing each target
+  before it is touched is [Open Skydive](https://github.com/Valen-Team/open-skydive)'s (Apache-2.0).
+
+## Live mode
+
+The waves button beside the pointer (⇧⌘L) starts a talk with one model that hears, sees the
+screen and speaks at once, MiniCPM-o 5.5: no turns, talk over it as you would a person. It answers
+questions about what is on the screen itself, and hands work to the pilot above, which does it
+and whose words it then says. Voice mode and the pointer button are off meanwhile.
+
+* Its server runs beside the speech server, ten ports up
+  ([`voice_server/`](../voice_server/README.md#live-mode)), with the same address and key in the
+  settings. The microphone and a picture of the screen a second go there while it is on, and are not kept.
+* `LiveMode` wires the talk to the run on screen; `LiveHands` holds the rules, checked headless:
+  a request starts a run or steers the one going on; another "instead" stops it first and goes
+  when it has ended; "stop" ends the run and the voice.
+* It asks for the whole request at once, when the person has finished saying it. Handing over each
+  step as it was said was quicker and lost steps.
+* It never answers a permission prompt: it says that there is one, and the answer is on screen.
 
 ## Voice mode
 
