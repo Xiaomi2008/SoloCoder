@@ -137,6 +137,13 @@ public struct RunStartResult: Decodable, Sendable, Equatable {
 }
 
 /// The answer to a callback: `runId` is nil when there was nothing to resume.
+public struct PilotReadiness: Decodable, Sendable, Equatable {
+    public let ready: Bool
+    public let model: String
+    /// For the person: which switch is off, or why the model did not answer.
+    public let problem: String?
+}
+
 public struct ResumeResult: Decodable, Sendable, Equatable {
     public let runId: String?
     public let sessionId: String
@@ -582,7 +589,8 @@ public actor AgentServiceClient {
         permissionMode: PermissionMode = .ask,
         images: [String] = [],
         reasoningEffort: ReasoningEffort? = nil,
-        voice: Bool = false
+        voice: Bool = false,
+        pilot: Bool = false
     ) async throws -> RunStartResult {
         var params: [String: JSONValue] = [
             "prompt": .string(prompt),
@@ -596,9 +604,17 @@ public actor AgentServiceClient {
         if let reasoningEffort { params["reasoning_effort"] = .string(reasoningEffort.rawValue) }
         // The reply will be read aloud: the service asks the model for speech.
         if voice { params["voice"] = .bool(true) }
+        // Work this Mac's screen, rather than code.
+        if pilot { params["pilot"] = .bool(true) }
 
         let result = try await call("run.start", params: .object(params))
         return try decode(RunStartResult.self, from: result)
+    }
+
+    /// Before the first `pilot` run: asks macOS for missing permissions, and wakes the model.
+    public func preparePilot(model: String?) async throws -> PilotReadiness {
+        let params: [String: JSONValue] = model.map { ["model": .string($0)] } ?? [:]
+        return try decode(PilotReadiness.self, from: try await call("pilot.prepare", params: .object(params)))
     }
 
     /// Call the agent back to a session whose background task has finished.

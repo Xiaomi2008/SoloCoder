@@ -1,0 +1,42 @@
+diff --git a/tools/omni/omni.cpp b/tools/omni/omni.cpp
+index 5abce0f..e63b827 100644
+--- a/tools/omni/omni.cpp
++++ b/tools/omni/omni.cpp
+@@ -13745,6 +13745,7 @@ static bool duplex_decode_non_spoken_o5(omni_context * ctx_omni, common_params *
+ 
+     // an FC unit is complete once </unit> is written (spoken + non-spoken slots)
+     o5_window_unit_end(ctx_omni);
++    o5_window_enforce(ctx_omni);  // local fix: without it a tool session ends with context_full
+ 
+     omni::fc::FcOutputEvent ev;
+     ev.type = omni::fc::FcOutputEventType::UnitCommitted;
+@@ -15076,6 +15077,11 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
+                 if (ov.set_context_low_tokens)              wc.context_low_tokens = ov.context_low_tokens;
+             }
+             omni_o5_window_configure(ctx_omni, wc);
++            // Local fix: a tool session has no suffix; its whole system part is the prefix.
++            if (ctx_omni->fc_mode && ctx_omni->o5_window.prefix_end < 0) {
++                ctx_omni->o5_window.prefix_end = ctx_omni->n_keep;
++                ctx_omni->o5_window.suffix_len = 0;
++            }
+         }
+ 
+         print_with_timestamp("n_past = %d\n", ctx_omni->n_past);
+diff --git a/tools/server/ws_handler.cpp b/tools/server/ws_handler.cpp
+index 374cfee..fe3c6fe 100644
+--- a/tools/server/ws_handler.cpp
++++ b/tools/server/ws_handler.cpp
+@@ -2608,6 +2608,13 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
+                         goto cleanup;
+                     }
+                 }
++                // Local fix: stream_prefill drops the text when a picture comes with it.
++                if (!tmp_files.image_path.empty() && !prompt.empty()) {
++                    if (!stream_prefill(octx, "", "", ++msg_counter, -1, prompt)) {
++                        close_reason = "text_prefill_failed";
++                        goto cleanup;
++                    }
++                }
+                 octx->use_tts = prev_use_tts;
+                 n_past_before_decode = octx->n_past;
+                 prefill_ms = elapsed_ms(t_prefill_start);

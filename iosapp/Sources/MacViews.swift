@@ -29,11 +29,16 @@ struct MacView: View {
                 NavigationStack(path: $path) { home.navigationDestination(for: JobRoute.self) { job($0) } }
             }
         }
+        // Covered and not taken away: what is half typed is still there after.
+        .disabled(covered).opacity(covered ? 0 : 1).accessibilityHidden(covered)
+        .overlay { if covered { LockedMac() } }
         .sheet(isPresented: $scanning) { PairView() }
-        .alert("My Mac", isPresented: Binding(get: { mac.problem != nil }, set: { if !$0 { mac.problem = nil } })) {
+        .alert("My Mac", isPresented: Binding(get: { !covered && mac.problem != nil }, set: { if !$0 { mac.problem = nil } })) {
             Button("OK") {}
         } message: { Text(mac.problem ?? "") }
     }
+
+    private var covered: Bool { mac.mac != nil && mac.locked }
 
     private func job(_ route: JobRoute) -> JobView {
         if case .session(let id) = route { JobView(session: id) } else { JobView(session: nil) }
@@ -138,6 +143,23 @@ struct MacView: View {
             Text(title).lineLimit(1)
             Text(detail).font(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+private struct LockedMac: View {
+    @EnvironmentObject var mac: MacStore
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("My Mac is locked", systemImage: "lock.fill")
+        } description: {
+            Text("SoloCoder checks that it is you, with Face ID or this \(Device.name)'s passcode.")
+        } actions: {
+            Button("Unlock") { Task { await mac.unlock(asked: true) } }.buttonStyle(.borderedProminent).disabled(mac.unlocking)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemBackground), ignoresSafeAreaEdges: .all)
+        .accessibilityAddTraits(.isModal)
     }
 }
 

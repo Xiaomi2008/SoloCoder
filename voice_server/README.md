@@ -55,6 +55,49 @@ uv run --with websockets python -m voice_server.check --url ws://<host>:8160 \
     --api-key-file <key file> --wav hello.wav --say "你好，我是 SoloCoder。" --out reply.wav
 ```
 
+## Live mode
+
+`voice_server/live/` is a second server, for SoloCoder's live mode: MiniCPM-o 5.5 hears, sees the screen
+and speaks at once, on [llama.cpp-omni](https://github.com/OpenBMB/llama.cpp-omni). It does not
+work the Mac itself: pointing at 52 things on a screen it was right 11 times, Qwen4-35B-A3B 52
+times. So it hands requests over, and SoloCoder's pilot does them.
+
+```sh
+# LIVE_HOME (default /data/minicpm-o) holds:
+#   llama.cpp-omni/   with deploy/minicpm-o.patch applied (made on de250a9), built with CUDA
+#   gguf/             MiniCPM-o-5_5-Q4_K_M.gguf with audio/ vision/ tts/ token2wav-gguf/ beside it
+#   voice.wav         16 kHz mono, 5-10 s: the voice it speaks with
+#   hello.wav         16 kHz mono, "Hi there, can you hear me?": a session's unheard first words
+voice_server/deploy/start-live-server.sh          # port 8170, the speech server's .venv and key
+voice_server/deploy/stop-live-server.sh
+```
+
+* **Memory.** Nothing until someone talks. Then it waits for Basalt to finish its answer, unloads
+  Basalt's model, starts the engine over both cards (15.1 GB on the 5090, 8.5 GB on the 4080), and
+  Basalt loads its model again into what is left, because it sizes a model to the free memory.
+  90 s after the talk the engine stops and that smaller load is unloaded, once Basalt has had no request for a minute. Ready in 8 s from
+  nothing, 4 s when the engine is still up. One talk at a time; 15 minutes without a word end it.
+* **The log** has no words of the talk. The engine's own output does, and is thrown away unless the
+  server is started with `LIVE_ENGINE_LOG=1`.
+* **The patch** lets a talk with tools go on: without it the context is full after about 95 s.
+* **`hello.wav`**: a session's first words now and then made it act on what was on the screen.
+
+`/v1/live` (key as below). Client: `{"type": "start", "picture": <base64 JPEG>}` (no picture: it only
+listens; `"hands": "phone"`: it hands over searches and what a phone can do, with
+`phone-hands.md` for its instructions; `false`: it only talks and looks, `phone.md`), binary 16 kHz PCM as it comes, `{"type": "picture", "jpeg": ...}` for a new picture,
+`{"type": "tell", "text": ...}` for words it should say, `{"type": "stop"}`. Server:
+
+| Message | |
+|---|---|
+| `{"type": "loading", "what": ...}` | before `ready`, more than once |
+| `{"type": "ready", "pictures": true}` | it listens; again if a session had to be begun anew |
+| `{"type": "say", "text": ...}`, binary 24 kHz PCM | its words and voice, a second at a time |
+| `{"type": "said"}` | it has finished speaking |
+| `{"type": "do", "cmd": "new"\|"also"\|"replace"\|"stop", "task": ...}` | a request for the pilot |
+| `{"type": "closed", "message": ...}` | it is over, and why |
+
+`GET /v1/live/status`: `{"engine": "up", "talking": true}`. A second client is closed with 1013.
+
 ## Protocol
 
 Every route but `/healthz` needs `Authorization: Bearer <key>` (WebSockets close with 1008

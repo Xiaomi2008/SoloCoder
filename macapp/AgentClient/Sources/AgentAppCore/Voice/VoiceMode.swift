@@ -50,6 +50,8 @@ public final class VoiceMode: ObservableObject {
     public var voice = "aiden"
 
     public var isOn: Bool { phase != .off }
+    /// What is said works the Mac (`VoiceTurns.piloting`).
+    var piloting = false { didSet { turns.piloting = piloting } }
 
     var send: ((String) -> Void)?
     /// The words to expect (`VoiceContext`).
@@ -62,6 +64,9 @@ public final class VoiceMode: ObservableObject {
     private var listen: VoiceSocket?
     private var speech: VoiceSocket?
     private var listenURL: URL?
+    /// The server said it is listening. Until then nothing said is heard.
+    private var connected = false
+    private static let connectWithin: Duration = .seconds(8)
     /// The server's recogniser can be told what the conversation is about.
     private var takesContext = false
     private var sentContext = ""
@@ -113,8 +118,10 @@ public final class VoiceMode: ObservableObject {
         testRecording = false
         echoCancelling = true
         openJobs = []
+        connected = false
         dropPending()
         turns = VoiceTurns()
+        turns.piloting = piloting
     }
 
     private func begin() async {
@@ -149,6 +156,8 @@ public final class VoiceMode: ObservableObject {
             }
             echoState = .learning
             audio.muteWhileSpeaking = !listenWhileSpeaking
+            await audio.prepare()
+            guard phase == .starting, self.speech === speech else { return audio.stop() }  // turned off meanwhile
             try audio.start()
             self.audio = audio
             echoCancelling = audio.echoCancelling
@@ -181,6 +190,14 @@ public final class VoiceMode: ObservableObject {
         heard = ""
         if turns.hearing || turns.unconfirmed { turns.turnDiscarded() }
         audio?.duck(false)
+        connected = false
+        phase = .starting
+        // A name that no longer resolves takes the system a minute to give up on.
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.connectWithin)
+            guard let self, self.listen === socket, !self.connected else { return }
+            self.fail(VoiceServerError.unreachable(url.host ?? VoiceServerSettings.url))
+        }
         Task { [weak self] in
             do {
                 for try await message in socket.incoming() {
@@ -199,6 +216,7 @@ public final class VoiceMode: ObservableObject {
         case "ready":
             // Audio flows once the server has the settings.
             mic.socket = socket
+            connected = true
             takesContext = json["context"]?.boolValue ?? false
             sentContext = ""
             sendContext()
@@ -406,7 +424,7 @@ public final class VoiceMode: ObservableObject {
     }
 
     private func refreshPhase() {
-        guard isOn, audio != nil else { return }
+        guard isOn, connected, audio != nil else { return }
         if turns.hearing { phase = .hearing }
         else if turns.speaking { phase = .speaking }
         else if turns.runActive { phase = .thinking }
@@ -415,7 +433,7 @@ public final class VoiceMode: ObservableObject {
 }
 
 /// The socket the mic's audio goes to, read on the audio thread.
-private final class MicRoute: @unchecked Sendable {
+final class MicRoute: @unchecked Sendable {
     private let lock = NSLock()
     private var _socket: VoiceSocket?
     var socket: VoiceSocket? {

@@ -31,6 +31,11 @@ for is looked up in the contacts on the phone, and the model is not told the num
 four in a message. The Mac keeps them with the job but does not send them back, so a job opened
 again says "Picture" in their place.
 
+**Live mode**: the wave button beside the microphone in Chat. One model (`voice_server/live/`, ten ports above the
+speech server) hears you, answers in its own voice, and sees through the camera once you turn it on. What
+it cannot know or do itself (weather, news, a timer, your calendar) it hands to Qwen4-35B-A3B with the tools
+that are on in Settings, and says the answer; those requests are kept as a chat, the rest is not. One device at a time; it ends when you leave the app.
+
 **Voice mode**, in both: the microphone button. Talk, and the answer is read aloud; talk over it, or
 press stop, and it stops. It uses the speech server on your GPU machine (`voice_server/`), which the
 phone reaches over Tailscale: put its Tailscale name in Settings → Voice mode. It takes the same
@@ -50,6 +55,8 @@ its own (a watch cannot be on Tailscale): the iPhone does the work, also while i
 to be near, and SoloCoder must not have been swiped away on it. Chats are the iPhone's, and so are the model and the folder.
 A command is approved only with the watch unlocked on the wrist, or its passcode; what is too long to show whole
 is approved on the iPhone. Auto-approve is turned on and off on the iPhone.
+
+The My Mac tab asks for Face ID, Touch ID or the passcode each time it is opened, and locks when you leave it or the app.
 
 **Talk** on the watch listens until you are done (or tap *Send*), and reads the answer aloud, with the watch's own
 voice or the speech server's (*Voice*, at the end of the first screen). The sound goes through the iPhone to the speech server of voice mode, so it takes Chinese, English and both

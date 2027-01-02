@@ -282,6 +282,11 @@ func serviceEnvironment(for launch: Sidecar.Launch) -> [String: String] {
     // The computer-use tools hide this app before they act, so the agent's
     // typing lands in the app the person was using and not in our composer.
     environment["OPENAGENT_HOST_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+    // Beside the app's own program, in the bundle and in a `swift build` alike.
+    if let hands = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("solocoder-hands"),
+       FileManager.default.isExecutableFile(atPath: hands.path) {
+        environment["OPENAGENT_HANDS"] = hands.path
+    }
     if case .repository(let root) = launch {
         // Development: the interpreter is the checkout's venv, and a venv needs
         // its `VIRTUAL_ENV` to find its own site-packages when the interpreter

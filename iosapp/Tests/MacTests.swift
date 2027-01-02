@@ -3,6 +3,26 @@ import XCTest
 
 final class MacTests: XCTestCase {
     /// The same numbers as `tests/service/test_remote.py`.
+    @MainActor func testTheMacIsLockedUntilThePersonIsChecked() async {
+        let store = MacStore(mac: PairedMac(host: "100.64.0.1", port: 1, name: "Mac", device: "d", key: Data(count: 32)))
+        var asked = 0, yes = false
+        store.confirm = { _ in asked += 1; return yes }
+        XCTAssertTrue(store.locked)
+        await store.unlock()
+        await store.unlock()  // refused once: not asked again by itself
+        XCTAssertEqual(asked, 1)
+        XCTAssertTrue(store.locked)
+        yes = true
+        await store.unlock(asked: true)
+        XCTAssertFalse(store.locked)
+        await store.unlock(asked: true)
+        XCTAssertEqual(asked, 2)
+        store.lock()
+        XCTAssertTrue(store.locked)
+        await store.unlock()
+        XCTAssertFalse(store.locked)
+    }
+
     func testProofsMatchTheMacs() {
         let code = Data(repeating: 7, count: 32)
         XCTAssertEqual(Proof.make(code, "pair", "aa", "bb", "陶's iPhone"), "e5c0a9680a7b9ee70d173034556518c200946a1f7d482d346d8ebfb4bbff51bc")

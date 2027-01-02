@@ -30,6 +30,8 @@ public final class AppModel: ObservableObject {
     /// Hands-free voice for the session on screen. Its own object, so the
     /// listening and speaking states redraw the voice bar, not the window.
     public let voice = VoiceMode()
+    /// Live mode: one model that hears, sees and talks, with the pilot for hands.
+    public let live = LiveMode()
     /// How full the conversation is, from the last `context_usage` (or the
     /// estimate `session.load` returns). Nil for a new, empty conversation.
     @Published public var contextUsed: Int?
@@ -185,6 +187,15 @@ public final class AppModel: ObservableObject {
             Task { await restartService(changed: "using Google Chrome", on: browserUsesChrome) }
         }
     }
+    /// What is said or typed works the Mac's screen, and is not a coding prompt.
+    /// Off at every launch: it is a thing to switch on, not to find on.
+    @Published public private(set) var pilot = false {
+        didSet { voice.piloting = pilot }
+    }
+    /// Permissions are being checked and the model woken.
+    @Published public private(set) var pilotPreparing = false
+    /// Runs that work the screen: they leave the app hidden when they end.
+    private var pilotRuns: Set<String> = []
     @Published public var status = "not connected"
     @Published public var busy = false
     /// What the person sent during the run on screen that has not reached it.
@@ -311,6 +322,10 @@ public final class AppModel: ObservableObject {
         voice.send = { [weak self] text in _ = self?.send(text) }
         voice.conversation = { [weak self] in self.map { VoiceContext.text($0.transcript) } ?? "" }
         voice.cancelRun = { [weak self] in self?.cancel() }
+        live.send = { [weak self] text in self?.send(text) }
+        live.cancelRun = { [weak self] in self?.cancel() }
+        live.onReady = { [weak self] in self?.prepareHands() }
+        live.onEnd = { [weak self] in self?.liveEnded() }
     }
 
     /// A non-bundled app has no Console entry that a developer finds quickly, so
@@ -730,7 +745,10 @@ public final class AppModel: ObservableObject {
         // Before the delta buffer: speech starts on the sentence, not the flush.
         // A run's end comes below, once the composer is free for what was said
         // while it wound down.
-        if !event.isTerminal { voice.observe(event) }
+        if !event.isTerminal {
+            voice.observe(event)
+            live.observe(event)
+        }
         if case .contextUsage(let usage) = event {
             // Twice a turn and not conversation: no flush, no transcript publish.
             contextUsed = usage.usedTokens
@@ -775,7 +793,9 @@ public final class AppModel: ObservableObject {
         // window neither covers the screen nor takes the agent's typing. A
         // prompt hidden with it would wait forever, and a finished run's answer
         // belongs on screen.
-        if (!hadPrompt && promptToAnswer != nil && permissionMode != .allowAll) || event.isTerminal {
+        // Working the Mac by voice, the person is looking at that, not at us:
+        // the answer is spoken, and the pill shows it.
+        if (!hadPrompt && promptToAnswer != nil) || (event.isTerminal && pilotRuns.remove(event.runId ?? "") == nil) {
             Self.revealIfHidden()
         }
         if event.isTerminal {
@@ -788,6 +808,7 @@ public final class AppModel: ObservableObject {
             Task { await refreshSessions() }
             settleSteers()
             voice.observe(event)
+            live.observe(event)
             // A run the user stopped must not start again on its own: a result
             // still waiting joins their next prompt. A failed run is no answer
             // about the task, and the agent was told it would be called back.
@@ -985,6 +1006,7 @@ public final class AppModel: ObservableObject {
         // the question the image itself asks: what is in it. The timeline shows
         // that prompt too, because it is what the run was told.
         let text = trimmed.isEmpty ? "What is in this image?" : trimmed
+        let pilot = pilot && images.isEmpty
         transcript.addUserMessage(text, images: images)
         transcript.beginRun(runId: "…")
         busy = true
@@ -997,13 +1019,15 @@ public final class AppModel: ObservableObject {
                 let started = try await client.startRun(
                     prompt: text,
                     workingDir: workingDir,
-                    model: selectedModel.isEmpty ? nil : selectedModel,
+                    model: pilot ? pilotModel : selectedModel.isEmpty ? nil : selectedModel,
                     sessionId: sessionId,
                     permissionMode: permissionMode,
                     images: images,
-                    reasoningEffort: reasoningEffort,
-                    voice: voice.isOn
+                    reasoningEffort: pilot ? nil : reasoningEffort,
+                    voice: voice.isOn || live.isOn,
+                    pilot: pilot
                 )
+                if pilot { pilotRuns.insert(started.runId) }
                 if owner == visibleSlotID {
                     sessionId = started.sessionId
                     transcript.beginRun(runId: started.runId)
@@ -1019,6 +1043,7 @@ public final class AppModel: ObservableObject {
                 if owner == visibleSlotID {
                     transcript.failLocally(Self.describe(error))
                     busy = false
+                    live.startFailed()
                 } else {
                     parked[owner]?.transcript.failLocally(Self.describe(error))
                     parked[owner]?.busy = false
@@ -1130,6 +1155,81 @@ public final class AppModel: ObservableObject {
         app.activate(ignoringOtherApps: true)
     }
 
+    static let screenTool = "computer"
+
+    /// The model that points best for its speed, when it is there; else the one chosen.
+    public var pilotModel: String? {
+        modelRows.first { $0.key.localizedCaseInsensitiveContains("qwen4-35b") }?.key ?? (selectedModel.isEmpty ? nil : selectedModel)
+    }
+
+    /// Turn working the Mac on or off, with voice: the global shortcut and the pointer button.
+    public func togglePilot() {
+        if live.isOn { return live.stop() }
+        if pilot {
+            pilot = false
+            if voice.isOn { voice.stop() }
+            if busy { cancel() }
+            Self.revealIfHidden()
+            return
+        }
+        guard let client else {
+            banner = SendBlock.notConnected.reason
+            return
+        }
+        pilot = true
+        pilotPreparing = true
+        if !voice.isOn { voice.start() }
+        Task {
+            defer { pilotPreparing = false }
+            do {
+                let readiness = try await client.preparePilot(model: pilotModel)
+                guard let problem = readiness.problem else { return }
+                banner = problem
+            } catch {
+                banner = Self.describe(error)
+            }
+            pilot = false
+            if voice.isOn { voice.stop() }
+            Self.revealIfHidden()
+        }
+    }
+
+    /// Turn live mode on or off. Voice mode and the pointer button are off meanwhile.
+    public func toggleLive() {
+        if live.isOn { return live.stop() }
+        guard client != nil else {
+            banner = SendBlock.notConnected.reason
+            return
+        }
+        guard !busy else {
+            banner = "live mode can start when this run has ended"
+            return
+        }
+        if pilot { togglePilot() } else if voice.isOn { voice.stop() }
+        pilot = true
+        live.start()
+    }
+
+    /// Only now: the pilot's model takes the memory the live model leaves.
+    private func prepareHands() {
+        guard let client else { return live.fail(SendBlock.notConnected.reason) }
+        pilotPreparing = true
+        Task {
+            defer { pilotPreparing = false }
+            do {
+                if let problem = try await client.preparePilot(model: pilotModel).problem { live.fail(problem) }
+            } catch {
+                live.fail(Self.describe(error))
+            }
+        }
+    }
+
+    private func liveEnded() {
+        pilot = false
+        if busy { cancel() }
+        Self.revealIfHidden()
+    }
+
     /// Answer a permission prompt. The scope decides how long the answer
     /// lasts: `.once` this call, `.session` for the rest of the session,
     /// `.never` to stop being asked by refusing that tool.
@@ -1153,6 +1253,9 @@ public final class AppModel: ObservableObject {
     /// again in this run.
     private func autoAnswerIfNeeded() {
         guard permissionMode == .allowAll, let request = promptToAnswer else { return }
+        // Working the screen asks only about what cannot be undone (a message
+        // sent, a file deleted), and that is always the person's to answer.
+        guard request.toolName != Self.screenTool else { return }
         // The transcript's `pendingPermission` survives until the server's
         // `permission_resolved`; a later event would otherwise put the sheet
         // back on screen. Keep it dismissed.

@@ -1931,6 +1931,109 @@ struct VoiceButton: View {
     }
 }
 
+/// Live mode's switch: it hears, sees the screen and talks, all at once.
+struct LiveButton: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var live: LiveMode
+
+    var body: some View {
+        Button {
+            model.toggleLive()
+        } label: {
+            Image(systemName: "dot.radiowaves.left.and.right")
+                .font(.system(size: live.isOn ? 14 : 12, weight: .medium))
+                .foregroundStyle(live.isOn ? Theme.accent : Theme.muted)
+                .frame(width: 26, height: 26)
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.connected || model.busy && !live.isOn)
+        .keyboardShortcut("l", modifiers: [.command, .shift])
+        .help(live.isOn
+            ? "End live mode (⇧⌘L)"
+            : "Live mode: talk naturally while it watches your screen, answers aloud and works the Mac for you (⇧⌘L)")
+        .accessibilityLabel(live.isOn ? "End live mode" : "Start live mode")
+    }
+}
+
+/// While live mode is on: what it is doing and saying. When it stopped on a problem, the problem.
+struct LiveBar: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var live: LiveMode
+
+    var body: some View {
+        if live.isOn {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(live.phase == .speaking ? Theme.accent : live.phase == .listening ? Theme.success : Theme.faint)
+                    .frame(width: 8, height: 8)
+                Text(live.title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize()
+                Text(live.detail)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(2)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    model.toggleLive()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .help("End live mode")
+                .accessibilityLabel("End live mode")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Theme.fill, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Live mode: \(live.title)")
+        } else if let problem = live.problem {
+            HStack(spacing: 6) {
+                Image(systemName: "mic.slash")
+                    .font(.caption)
+                    .foregroundStyle(Theme.warning)
+                Text("Live mode stopped: \(problem)")
+                    .font(.caption)
+                    .foregroundStyle(Theme.warning)
+                    .lineLimit(3)
+                Spacer(minLength: 4)
+                Button("Dismiss") { live.problem = nil }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+    }
+}
+
+/// Work the Mac by voice: lit while what is said moves the mouse and types.
+struct PilotButton: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Button {
+            model.togglePilot()
+        } label: {
+            Image(systemName: model.pilot ? "cursorarrow.rays" : "cursorarrow")
+                .font(.system(size: model.pilot ? 14 : 12, weight: .medium))
+                .foregroundStyle(model.pilot ? Theme.accent : Theme.muted)
+                .frame(width: 26, height: 26)
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.connected)
+        .help(model.pilot
+            ? "Stop working the Mac (⌃⌥Space)"
+            : "Work the Mac by voice: say what to do and it clicks and types for you. Press Esc twice, or use the mouse, to stop it (⌃⌥Space from any app)")
+        .accessibilityLabel(model.pilot ? "Stop working the Mac by voice" : "Work the Mac by voice")
+    }
+}
+
 /// While voice mode is on: what it is doing, what it hears, and which language
 /// it listens for. When it stopped on a problem, the problem.
 struct VoiceBar: View {
@@ -2116,9 +2219,10 @@ struct ComposerCard: View {
             }
 
             VoiceBar(voice: model.voice)
+            LiveBar(live: model.live)
 
             TextField(
-                model.canSteer ? "Steer the agent — it reads this at its next step…" : "Ask for something…",
+                model.pilot ? "Say or type what to do on your Mac…" : model.canSteer ? "Steer the agent — it reads this at its next step…" : "Ask for something…",
                 text: $draft, axis: .vertical
             )
                 .focused($promptFocused)
@@ -2156,6 +2260,9 @@ struct ComposerCard: View {
                 .accessibilityLabel("Paste image from clipboard")
                 .disabled(model.busy && !model.canSteer)
                 VoiceButton(voice: model.voice)
+                    .disabled(model.live.isOn)
+                PilotButton()
+                LiveButton(live: model.live)
                 if let reason = visibleReason {
                     Text(reason)
                         .font(.caption)

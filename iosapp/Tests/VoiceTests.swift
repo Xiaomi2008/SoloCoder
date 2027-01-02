@@ -10,6 +10,42 @@ final class VoiceTests: XCTestCase {
         XCTAssertNil(SpeechServer.url(" ", "/"))
     }
 
+    func testLiveModeIsBesideTheSpeechServer() {
+        XCTAssertEqual(SpeechServer.live("box")?.absoluteString, "ws://box:8170/v1/live")
+        XCTAssertEqual(SpeechServer.live("http://box:9000")?.absoluteString, "ws://box:9010/v1/live")
+        XCTAssertNil(SpeechServer.live(""))
+    }
+
+    func testLiveModeHearsSilenceAndNotNothing() {
+        let mic = LiveMic(), sound = Data([1, 2, 3, 4])
+        XCTAssertEqual(mic.passes(sound), sound)
+        mic.speaking = true
+        XCTAssertEqual(mic.passes(sound), sound)
+        mic.listensWhileSpeaking = false
+        XCTAssertEqual(mic.passes(sound), Data(count: 4))
+        mic.speaking = false
+        XCTAssertEqual(mic.passes(sound), sound)
+        mic.muted = true
+        XCTAssertEqual(mic.passes(sound), Data(count: 4))
+    }
+
+    @MainActor func testWhatLiveModeSaysOfAnAnswer() {
+        XCTAssertEqual(LiveTalk.report(Message(role: .assistant, text: "It is 58 degrees.\n\nRain tonight. ")), "It is 58 degrees. Rain tonight.")
+        XCTAssertNil(LiveTalk.report(Message(role: .assistant, text: "It", problem: "Stopped.")))
+        XCTAssertEqual(LiveTalk.report(Message(role: .assistant, text: "", problem: "No server")), "That did not work. The reason is in the chat.")
+    }
+
+    @MainActor func testWhoWorksForLiveMode() {
+        let big = Model(id: "Big", loaded: true), small = Model(id: "Qwen4-35B-A3B")
+        XCTAssertEqual(LiveTalk.worker(of: [big, small], chosen: "Big"), small.id)
+        XCTAssertEqual(LiveTalk.worker(of: [Model(id: "Other"), big], chosen: "Other"), "Big")
+        XCTAssertEqual(LiveTalk.worker(of: [], chosen: "Other"), "Other")
+    }
+
+    func testTheCameraThatIsOffIsAPicture() {
+        XCTAssertEqual(UIImage(data: LiveCamera.off)?.size.width, 640)
+    }
+
     func testWhatIsSpokenOfARun() {
         XCTAssertEqual(SpokenReply(["type": "run_started"]), .started)
         XCTAssertEqual(SpokenReply(["type": "message_delta", "delta": "hi"]), .text("hi"))

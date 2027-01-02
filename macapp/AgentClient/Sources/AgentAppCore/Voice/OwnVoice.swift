@@ -39,6 +39,12 @@ public enum OwnVoice {
     static func isHum(_ text: String) -> Bool { tokens(text).allSatisfy(hums.contains) }
 
     /// Enough to break into what the agent does: a command, two words, or three Chinese characters.
+    /// Nothing but "stop", however many times.
+    static func isStop(_ text: String) -> Bool {
+        let bare = text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
+        return bare.wholeMatch(of: /((stop|stop it|please stop|halt|cancel|never ?mind)( |$))+|((停(下|下来|止|一下)?|别动|住手|取消|算了|够了)(吧|了)?( |$)*)+/) != nil
+    }
+
     static func isMeant(_ text: String) -> Bool {
         let words = tokens(text).filter { !hums.contains($0) }
         if words.contains(where: commands.contains) { return true }

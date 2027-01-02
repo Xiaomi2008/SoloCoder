@@ -82,6 +82,14 @@ public final class VoiceAudio: @unchecked Sendable {
     /// The engine stopped and could not be started again (the device went away).
     public var onFailure: (@Sendable (String) -> Void)?
     private var configurationObserver: NSObjectProtocol?
+    /// Started and not stopped. Main thread only, as `reopening` is.
+    private var active = false
+    private var reopening: DispatchWorkItem?
+    private var hold: HeadsetHold?
+    /// Tries since the mic last worked: opening it can itself make headphones change over.
+    private var tries = 0
+    /// The mic has given sound since the engine was last started.
+    private var micArrived = false
 
     public init(playRate: Double = 24_000) {
         playFormat = AVAudioFormat(standardFormatWithSampleRate: playRate, channels: 1)!
@@ -121,29 +129,55 @@ public final class VoiceAudio: @unchecked Sendable {
         return status == noErr && device != kAudioObjectUnknown
     }
 
+    /// Before `start`: a Bluetooth headset is given the time to change over to calls.
+    @MainActor
+    public func prepare() async {
+        hold = HeadsetHold()
+        guard hold != nil else { return }
+        // First the change, then the engine: one that saw the mic before keeps
+        // its old rate. The first touch of a headset's mic takes seconds, so it
+        // is not on the main thread.
+        await HeadsetHold.settle()
+        let engine = Unshared(engine)
+        await Task.detached { try? Self.catching { _ = engine.value.inputNode } }.value
+    }
+
+    /// Handed to one task at a time.
+    private struct Unshared: @unchecked Sendable {
+        let value: AVAudioEngine
+        init(_ value: AVAudioEngine) { self.value = value }
+    }
+
     public func start() throws {
         guard Self.hasMicrophone else { throw VoiceAudioError.noMicrophone }
         do {
+            // With a Bluetooth headset it never starts (-10875), takes many seconds
+            // to say so, and can leave the mic unusable.
+            if hold != nil { throw VoiceAudioError.device("not used with a Bluetooth headset") }
             try Self.catching { try self.startEngine(voiceProcessing: true) }
             echoCancelling = true
             echoCancellingProblem = nil
             cancellerLock.withLock { canceller = nil }
         } catch {
-            // A new engine: the failed one can keep half of the voice
-            // processing set up.
-            tearDown()
-            engine = AVAudioEngine()
-            player = AVAudioPlayerNode()
+            if hold == nil { forgetEngine() }
             let canceller = EchoCanceller(remover: LocalVQE())
             canceller.alwaysOpen = !muteWhileSpeaking
             cancellerLock.withLock { self.canceller = canceller }
             recording = VoiceTestRecording.ifRequested()
             recording?.onChange = onTestRecording
-            try Self.catching { try self.startEngine(voiceProcessing: false) }
+            do {
+                try Self.catching { try self.startEngine(voiceProcessing: false) }
+            } catch where hold != nil {
+                forgetEngine()
+                try Self.catching { try self.startEngine(voiceProcessing: false) }
+            }
             echoCancelling = false
             echoCancellingProblem = error.localizedDescription
-            Self.log.notice("voice processing did not start (\(error.localizedDescription, privacy: .public)); using the app's echo cancellation, \(canceller.hasRemover ? "with" : "without", privacy: .public) the model")
+            Self.log.notice("voice processing is off (\(String(describing: error), privacy: .public)); using the app's echo cancellation, \(canceller.hasRemover ? "with" : "without", privacy: .public) the model")
         }
+        active = true
+        tries = 0
+        expectMic(attempt: 0)
     }
 
     private func startEngine(voiceProcessing: Bool) throws {
@@ -180,45 +214,118 @@ public final class VoiceAudio: @unchecked Sendable {
                 self?.played(buffer, at: Self.seconds(when))
             }
         }
+        lock.withLock { micArrived = false }
         engine.prepare()
-        try engine.start()
-        player.play()
         // Headphones plugged in, a Bluetooth mic connecting: the engine stops
-        // itself. Starting it again keeps voice mode going on the new device.
+        // itself. Opening it again keeps voice mode going on the new device.
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
-            self?.restartAfterDeviceChange()
+            // Not here: the engine must not be let go inside its own notification.
+            DispatchQueue.main.async {
+                guard let self, self.active else { return }
+                self.reopen(after: 0.3, attempt: self.tries + 1)
+            }
         }
+        try engine.start()
+        player.play()
     }
 
-    private func restartAfterDeviceChange() {
-        guard !engine.isRunning else { return }
-        stopPlayback()
+    // MARK: devices that change
+
+    /// AirPods change over from music to calls when their mic opens: the engine
+    /// stops, and what it was set up with (48 kHz) is not what they now take
+    /// (24 kHz), so starting it again fails with -10868. It is built anew instead,
+    /// a few times over: they need a moment, and may change more than once.
+    private static let reopenTries = 8
+
+    /// On the main thread, as is all that touches the engine.
+    private func reopen(after delay: TimeInterval, attempt: Int) {
+        reopening?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.reopen(attempt: attempt) }
+        reopening = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func reopen(attempt: Int) {
+        guard active else { return }
+        tries = attempt
+        if engine.isRunning, lock.withLock({ micArrived }) { return expectMic(attempt: attempt) }
+        // Another mic since: hold that one, and give it its moment.
+        if hold?.isCurrent != true {
+            hold = HeadsetHold()
+            if hold != nil, attempt < Self.reopenTries { return reopen(after: 1.5, attempt: attempt + 1) }
+        }
+        let voiceProcessing = echoCancelling
+        dropQueue()
+        forgetEngine()
         cancellerLock.withLock { canceller?.reset() }
         onEchoState?(cancellerLock.withLock { canceller?.state } ?? .learning)
         do {
             guard Self.hasMicrophone else { throw VoiceAudioError.noMicrophone }
-            try Self.catching {
-                try engine.start()
-                player.play()
-            }
+            try Self.catching { try self.startEngine(voiceProcessing: voiceProcessing) }
+            Self.log.notice("audio reopened after a device change, attempt \(attempt)")
+            onPlaybackIdle?()  // what was queued is gone
+            expectMic(attempt: attempt)
         } catch {
-            onFailure?((error as? VoiceAudioError)?.description
-                ?? "the audio device changed and could not be reopened: \(error.localizedDescription)")
+            Self.log.notice("audio not reopened, attempt \(attempt): \(error.localizedDescription, privacy: .public)")
+            guard attempt < Self.reopenTries else {
+                onFailure?((error as? VoiceAudioError)?.description
+                    ?? "the audio device changed and could not be reopened: \(error.localizedDescription)")
+                return
+            }
+            reopen(after: 0.5, attempt: attempt + 1)
         }
     }
 
-    public func stop() {
+    /// An engine can say it runs and give nothing. If no sound has come from the
+    /// mic in a while, open it again.
+    private func expectMic(attempt: Int) {
+        reopening?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.active else { return }
+            if self.engine.isRunning, self.lock.withLock({ self.micArrived }) {
+                self.tries = 0
+                return
+            }
+            guard attempt < Self.reopenTries else {
+                self.onFailure?("the microphone is open but no sound comes from it. Try another in System Settings → Sound → Input")
+                return
+            }
+            self.reopen(attempt: attempt + 1)
+        }
+        reopening = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    /// A new engine: a failed one can keep half of what it was set up with.
+    private func forgetEngine() {
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
         configurationObserver = nil
-        stopPlayback()
+        tearDown()
+        engine = AVAudioEngine()
+        player = AVAudioPlayerNode()
+    }
+
+    public func stop() {
+        active = false
+        defer { hold = nil }
+        reopening?.cancel()
+        reopening = nil
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        configurationObserver = nil
+        dropQueue()
         tearDown()
         recording?.stop()
         recording = nil
     }
 
+    /// Caught as well: the devices may have just gone, which is often why it stops.
     private func tearDown() {
+        try? Self.catching { self.dismantle() }
+    }
+
+    private func dismantle() {
         engine.inputNode.removeTap(onBus: 0)
         engine.mainMixerNode.removeTap(onBus: 0)
         player.stop()
@@ -261,6 +368,7 @@ public final class VoiceAudio: @unchecked Sendable {
         guard let converter, let out = Self.convert(buffer, with: converter, to: micFormat, ratio: ratio),
               let samples = out.int16ChannelData?[0] else { return }
         let count = Int(out.frameLength)
+        lock.withLock { micArrived = true }
         let playing = isPlaying
         recording?.heard((0..<count).map { Float(samples[$0]) / 32768 }, at: time)
         cancellerLock.lock()
@@ -324,7 +432,7 @@ public final class VoiceAudio: @unchecked Sendable {
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             self?.played(generation: mine, seconds: seconds)
         }
-        if engine.isRunning, !player.isPlaying { player.play() }
+        if !player.isPlaying { resumePlayer() }
     }
 
     /// Quieter while the person may be talking, before their words say so.
@@ -332,6 +440,11 @@ public final class VoiceAudio: @unchecked Sendable {
 
     /// Stop talking now: everything queued is dropped.
     public func stopPlayback() {
+        dropQueue()
+        resumePlayer()
+    }
+
+    private func dropQueue() {
         duck(false)
         lock.withLock {
             generation += 1
@@ -339,8 +452,13 @@ public final class VoiceAudio: @unchecked Sendable {
             queuedSeconds = 0
         }
         player.stop()
-        // Starting a player on a stopped engine raises; it is started with the engine.
-        if engine.isRunning { player.play() }
+    }
+
+    /// Starting a player raises on a stopped engine, and also on one that says it
+    /// runs while headphones change over. It is started again with the engine then.
+    private func resumePlayer() {
+        guard engine.isRunning else { return }
+        try? Self.catching { self.player.play() }
     }
 
     public var isPlaying: Bool { lock.withLock { queued > 0 } }
@@ -362,8 +480,8 @@ public final class VoiceAudio: @unchecked Sendable {
         stopPlayback()
         player.stop()
         playFormat = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
-        engine.connect(player, to: engine.mainMixerNode, format: playFormat)
-        if engine.isRunning { player.play() }
+        try? Self.catching { self.engine.connect(self.player, to: self.engine.mainMixerNode, format: self.playFormat) }
+        resumePlayer()
     }
 }
 

@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pasteMonitor: Any?
     /// Says the run is still going while computer use has the app hidden.
     var workingPill: WorkingPill?
+    var pilotShortcut: GlobalShortcut?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if SelfTest.requested() {
@@ -130,6 +131,7 @@ struct SoloCoderApp: App {
                 .task {
                     guard !SelfTest.requested() else { return }
                     if delegate.workingPill == nil { delegate.workingPill = WorkingPill(model: model) }
+                    if delegate.pilotShortcut == nil { delegate.pilotShortcut = GlobalShortcut { [weak model] in model?.togglePilot() } }
                     model.start()
                 }
         }

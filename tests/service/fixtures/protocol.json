@@ -18,6 +18,7 @@
     "model.remove_endpoint",
     "model.select",
     "permission.respond",
+    "pilot.prepare",
     "ping",
     "remote.configure",
     "remote.pair",
