@@ -111,6 +111,15 @@ final class Store: ObservableObject {
         return id
     }
 
+    /// From live mode: what its model handed over, for the model that works beside it.
+    func work(_ text: String, image: Data?, in chat: UUID?, model: String, note: String) -> UUID {
+        let id = self.chat(chat)
+        current = id
+        change(id) { $0.messages.append(Message(role: .user, text: text, images: image.map { [$0] } ?? [], sent: Date())) }
+        answer(id, note: note, by: model)
+        return id
+    }
+
     /// The one there is, or a new one.
     private func chat(_ id: UUID?) -> UUID {
         if let id, conversations.contains(where: { $0.id == id }) { return id }
@@ -142,7 +151,7 @@ final class Store: ObservableObject {
     /// Lately said, the latest first.
     var said: [String] { (conversation?.messages ?? []).suffix(8).reversed().map(\.text).filter { !$0.isEmpty } }
 
-    private func answer(_ id: UUID, note: String? = nil) {
+    private func answer(_ id: UUID, note: String? = nil, by other: String? = nil) {
         guard let messages = conversations.first(where: { $0.id == id })?.messages, !messages.isEmpty else { return }
         answering = id
         loadingModel = false
@@ -153,7 +162,10 @@ final class Store: ObservableObject {
         let system = notes.isEmpty ? nil : notes.joined(separator: "\n\n")
         change(id) { $0.messages.append(Message(role: .assistant, text: "")) }
         save(id)
-        let model = model, effort = chosen?.efforts.contains(effort) == true ? effort : nil
+        let model = other ?? model
+        // One that is spoken should not be long in coming. Not "none": it then thinks aloud in the answer.
+        let efforts = models.first { $0.id == model }?.efforts ?? []
+        let effort = other == nil ? (efforts.contains(effort) ? effort : nil) : ["low", "none"].first(where: efforts.contains)
         // Leaving the app gives the answer some seconds more to finish.
         let background = UIApplication.shared.beginBackgroundTask { [weak self] in
             MainActor.assumeIsolated { self?.stop() }

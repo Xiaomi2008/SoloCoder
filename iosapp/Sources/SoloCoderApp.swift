@@ -6,6 +6,7 @@ struct SoloCoderApp: App {
     @StateObject private var store = Store.shared
     @StateObject private var mac = MacStore.shared
     @StateObject private var voice = VoiceMode()
+    @StateObject private var live = LiveTalk()
     @Environment(\.scenePhase) private var phase
     @AppStorage("tab") private var tab = "chat"
 
@@ -15,12 +16,20 @@ struct SoloCoderApp: App {
                 RootView().tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }.badge(store.ask == nil ? 0 : 1).tag("chat")
                 MacView().tabItem { Label("My Mac", systemImage: "desktopcomputer") }.badge(mac.asks.count).tag("mac")
             }
-            .environmentObject(store).environmentObject(mac).environmentObject(voice).tint(.accent)
+            .environmentObject(store).environmentObject(mac).environmentObject(voice).environmentObject(live).tint(.accent)
+            .fullScreenCover(isPresented: Binding(get: { live.phase != .off }, set: { if !$0 { live.stop() } })) { LiveScreen().environmentObject(live).environmentObject(store) }
+            .alert("Live mode", isPresented: Binding(get: { live.phase == .off && live.problem != nil }, set: { if !$0 { live.problem = nil } })) {
+                Button("OK") {}
+            } message: { Text(live.problem ?? "") }
             .alert("Voice mode", isPresented: Binding(get: { voice.problem != nil }, set: { if !$0 { voice.problem = nil } })) {
                 Button("OK") {}
             } message: { Text(voice.problem ?? "") }
-            .onChange(of: tab) { voice.stop() }
-            .onChange(of: voice.phase) { _, now in if now == .off { store.onReply = nil; mac.onReply = nil } }
+            .onChange(of: tab) { old, _ in
+                voice.stop()
+                if old == "mac" { mac.lock() }
+                openMac()
+            }
+            .onChange(of: voice.phase) { _, now in if now == .off { if live.phase == .off { store.onReply = nil }; mac.onReply = nil } }
             #if targetEnvironment(simulator)
             .task {  // no camera there to read the code with
                 if let code = ProcessInfo.processInfo.environment["APP_PAIRING_LINK"].flatMap(PairingCode.init) { try? await mac.pair(code) }
@@ -28,9 +37,13 @@ struct SoloCoderApp: App {
             #endif
             // The Mac works on without the phone, and tells it what it missed.
             .onChange(of: phase, initial: true) { _, now in
-                if now == .active { mac.connect() } else if now == .background { voice.stop(); mac.disconnect() }
+                if now == .active { mac.connect(); openMac() } else if now == .background { voice.stop(); live.stop(); mac.disconnect(); mac.lock() }
             }
         }
+    }
+
+    private func openMac() {
+        if tab == "mac", phase == .active { Task { await mac.unlock() } }
     }
 }
 

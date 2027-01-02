@@ -29,6 +29,13 @@ enum SpeechServer {
         return parts.url
     }
 
+    /// Live mode's server, beside it: ten ports on.
+    static func live(_ typed: String) -> URL? {
+        guard let url = url(typed, "/v1/live"), var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        if let port = parts.port { parts.port = port + 10 }
+        return parts.url
+    }
+
     /// It takes the model server's key.
     static func request(_ url: URL) -> URLRequest {
         var r = URLRequest(url: url)
@@ -72,6 +79,9 @@ struct SpeechMessage: Decodable, Sendable {
     var text: String?
     var message: String?
     var context: Bool?
+    var what: String?
+    var cmd: String?
+    var task: String?
     var sample_rate: Double?
 }
 
@@ -103,6 +113,7 @@ final class SpeechSocket: Sendable {
             }
         } catch {
             let code = (task.response as? HTTPURLResponse)?.statusCode
+            if task.closeCode.rawValue == 1013 { throw VoiceError.said("Live mode is in use on another device.") }
             if task.closeCode.rawValue == 1008 || code == 401 || code == 403 { throw VoiceError.refused }
             throw VoiceError.unreachable
         }

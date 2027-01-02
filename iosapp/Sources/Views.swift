@@ -76,6 +76,7 @@ struct ModelMenu: View {
 struct ChatView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var voice: VoiceMode
+    @EnvironmentObject var live: LiveTalk
     let openSettings: () -> Void
 
     var body: some View {
@@ -101,7 +102,7 @@ struct ChatView: View {
                 } else { Composer() }
             }
         }
-        .sheet(item: Binding(get: { store.draft }, set: { if $0 == nil { store.closeDraft("The user closed it without sending.") } })) { draft in
+        .sheet(item: Binding(get: { live.phase == .off ? store.draft : nil }, set: { if $0 == nil { store.closeDraft("The user closed it without sending.") } })) { draft in
             DraftSheet(draft: draft) { store.closeDraft($0) }.ignoresSafeArea().interactiveDismissDisabled()
         }
         // Another chat was opened, not one begun by talking.
@@ -251,6 +252,7 @@ struct LookupView: View {
 struct Composer: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var voice: VoiceMode
+    @EnvironmentObject var live: LiveTalk
     @State private var text = ""
     @State private var images: [Data] = []
     @State private var note: String?
@@ -275,6 +277,7 @@ struct Composer: View {
                     Button("Stop", systemImage: "stop.circle.fill") { store.stop() }.labelStyle(.iconOnly).font(.title)
                 } else if text.isEmpty, images.isEmpty {
                     Button("Voice mode", systemImage: "mic.circle.fill") { talk() }.labelStyle(.iconOnly).font(.title).disabled(store.model.isEmpty)
+                    Button("Live mode", systemImage: "waveform.circle.fill") { focused = false; voice.stop(); live.start() }.labelStyle(.iconOnly).font(.title)
                 } else {
                     Button("Send", systemImage: "arrow.up.circle.fill") { send() }
                         .labelStyle(.iconOnly).font(.title).disabled(!ready).keyboardShortcut(.return)
