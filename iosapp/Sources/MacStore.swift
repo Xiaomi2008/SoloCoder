@@ -1,7 +1,7 @@
 import LocalAuthentication
 import SwiftUI
 
-/// The paired Mac: the connection, its jobs, and what waits for an answer.
+/// The paired Mac in use: the connection, its jobs, and what waits for an answer.
 @MainActor
 final class MacStore: ObservableObject {
     static let shared = MacStore()
@@ -18,7 +18,9 @@ final class MacStore: ObservableObject {
     struct Saved: Identifiable, Equatable { let id: String, title: String, updated: Date }
     struct MacModel: Identifiable, Equatable { let id: String, name: String, provider: String, efforts: [String], pictures: Bool }
 
-    @Published private(set) var mac: PairedMac?
+    /// Every paired Mac, the one in use first. Only that one is connected.
+    @Published private(set) var macs: [PairedMac]
+    var mac: PairedMac? { macs.first }
     @Published private(set) var status: Status
     @Published private(set) var folders: [String] = []
     @Published private(set) var runs: [Run] = []
@@ -35,8 +37,8 @@ final class MacStore: ObservableObject {
     /// Once by itself each time: who cancels is not asked over and over.
     private var offered = false
     /// Empty is the Mac's own choice.
-    @Published var model: String { didSet { UserDefaults.standard.set(model, forKey: "mac-model") } }
-    @Published var folder: String { didSet { UserDefaults.standard.set(folder, forKey: "mac-folder") } }
+    @Published var model: String { didSet { UserDefaults.standard.set(model, forKey: choice("model")) } }
+    @Published var folder: String { didSet { UserDefaults.standard.set(folder, forKey: choice("folder")) } }
 
     /// Voice mode follows this session's runs, and has their answers read aloud.
     var onReply: ((SpokenReply) -> Void)?
@@ -49,31 +51,62 @@ final class MacStore: ObservableObject {
     /// Asks for the person. Replaced in tests.
     var confirm: (String) async -> Bool = MacStore.face
 
-    init(mac: PairedMac? = PairedMac.load()) {
-        self.mac = mac
-        status = mac == nil ? .unpaired : .connecting
-        model = UserDefaults.standard.string(forKey: "mac-model") ?? ""
-        folder = UserDefaults.standard.string(forKey: "mac-folder") ?? ""
+    init(macs: [PairedMac] = PairedMac.load()) {
+        self.macs = macs
+        status = macs.isEmpty ? .unpaired : .connecting
+        (model, folder) = ("", "")
+        // The second is from a version that knew only one Mac.
+        let kept = UserDefaults.standard
+        model = kept.string(forKey: choice("model")) ?? kept.string(forKey: "mac-model") ?? ""
+        folder = kept.string(forKey: choice("folder")) ?? kept.string(forKey: "mac-folder") ?? ""
     }
+
+    convenience init(mac: PairedMac?) { self.init(macs: mac.map { [$0] } ?? []) }
+
+    /// Each Mac has its own models and folders.
+    private func choice(_ what: String) -> String { "mac-\(what)" + (mac.map { " " + $0.id } ?? "") }
 
     // MARK: Connection
 
     func pair(_ code: PairingCode) async throws {
-        let paired = try await MacLink.pair(code, as: UIDevice.current.name)
-        forget()
-        PairedMac.save(paired)
-        mac = paired
+        var paired = try await MacLink.pair(code, as: UIDevice.current.name)
+        paired.nickname = macs.first { $0.id == paired.id }?.nickname
+        use([paired] + macs.filter { $0.id != paired.id })
         locked = false  // whoever scans the code has the Mac before them
         connect()
     }
 
-    /// The phone's side. The Mac keeps its own list, in Settings.
+    /// Work on the Mac that is left goes on, and waits there with what it asks.
+    func change(to id: String) {
+        guard id != mac?.id, let next = macs.first(where: { $0.id == id }) else { return }
+        use([next] + macs.filter { $0.id != id })
+        connect()
+    }
+
+    /// The Mac in use, and only here. With nothing, it has its own name again.
+    func rename(to name: String) {
+        guard !macs.isEmpty else { return }
+        let name = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        macs[0].nickname = name.isEmpty || name == macs[0].name ? nil : String(name.prefix(60))
+        PairedMac.save(macs)
+    }
+
+    /// The phone's side, for the Mac in use. The Mac keeps its own list, in Settings.
     func forget() {
+        use(Array(macs.dropFirst()))
+        connect()
+    }
+
+    /// Nothing of one Mac may be taken for another's.
+    private func use(_ macs: [PairedMac]) {
         disconnect()
-        PairedMac.save(nil)
-        mac = nil
+        PairedMac.save(macs)
+        self.macs = macs
         (folders, runs, asks, saved, models, jobs) = ([], [], [], [], [], [:])
-        status = .unpaired
+        (auto, problem, outgoing, onReply, spokenSession) = (nil, nil, nil, nil, nil)
+        model = UserDefaults.standard.string(forKey: choice("model")) ?? ""
+        folder = UserDefaults.standard.string(forKey: choice("folder")) ?? ""
+        status = macs.isEmpty ? .unpaired : .connecting
     }
 
     func lock() { (locked, offered) = (true, false) }
@@ -125,8 +158,11 @@ final class MacStore: ObservableObject {
     /// Returns by throwing, when the connection ends.
     private func use(_ link: MacLink) async throws {
         self.link = link
-        link.received = { [weak self] method, params in self?.received(method, params) }
-        take(try await link.call("remote.state"))
+        link.received = { [weak self, weak link] method, params in
+            guard let self, let link, self.link === link else { return }
+            self.received(method, params)
+        }
+        take(try await call("remote.state"))
         status = .connected
         for (session, job) in jobs { await rejoin(session, job) }
         await refresh()
@@ -138,7 +174,10 @@ final class MacStore: ObservableObject {
 
     private func call(_ method: String, _ params: JSON = [:]) async throws -> JSON {
         guard let link else { throw MacError.lost }
-        return try await link.call(method, params)
+        let answer = try await link.call(method, params)
+        // Another Mac may have been chosen meanwhile.
+        guard self.link === link else { throw MacError.lost }
+        return answer
     }
 
     private func received(_ method: String, _ params: JSON) {

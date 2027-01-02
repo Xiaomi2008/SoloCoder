@@ -145,8 +145,11 @@ final class WatchRelay: NSObject {
             let unread = session.map { request.fresh || mac.jobs[$0] == nil } ?? false
             if request.fresh || unread || request.act != nil { await connected() }
             if unread, let session, mac.status == .connected { await mac.open(session) }
-            if request.act != nil { mac.problem = nil }
-            switch request.act {
+            // The watch may still show a job of a Mac that is no longer the one in use.
+            let missing = mac.status == .connected && session.map { mac.jobs[$0] == nil } ?? false
+            if missing { wrong = mac.problem ?? "That job is not on this Mac." }
+            if missing || request.act != nil { mac.problem = nil }
+            switch missing ? nil : request.act {
             case .send(let text):
                 // A job goes on in the folder it began in.
                 if let last = mac.runs.last(where: { $0.session == session }), mac.folders.contains(last.folder) { mac.folder = last.folder }

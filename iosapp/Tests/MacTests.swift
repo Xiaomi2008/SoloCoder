@@ -23,6 +23,21 @@ final class MacTests: XCTestCase {
         XCTAssertFalse(store.locked)
     }
 
+    @MainActor func testRenamingAMac() throws {
+        let before = PairedMac.load()
+        defer { PairedMac.save(before) }
+        // As kept by the version that knew only one Mac.
+        let old = Data(#"{"host":"100.64.0.1","port":1,"name":"Mac-mini","device":"d","key":"AAAA"}"#.utf8)
+        let one = try JSONDecoder().decode(PairedMac.self, from: old)
+        XCTAssertEqual(one.title, "Mac-mini")
+        let store = MacStore(mac: one)
+        store.rename(to: "  Studio \n Mac ")
+        XCTAssertEqual(store.mac?.title, "Studio Mac")
+        XCTAssertEqual(PairedMac.load().first?.title, "Studio Mac")
+        store.rename(to: " ")
+        XCTAssertEqual(store.mac?.title, "Mac-mini")
+    }
+
     func testProofsMatchTheMacs() {
         let code = Data(repeating: 7, count: 32)
         XCTAssertEqual(Proof.make(code, "pair", "aa", "bb", "陶's iPhone"), "e5c0a9680a7b9ee70d173034556518c200946a1f7d482d346d8ebfb4bbff51bc")
@@ -90,6 +105,57 @@ final class MacTests: XCTestCase {
         XCTAssertEqual(Ask(["request_id": "a", "run_id": "r", "tool_name": "anything_new"])?.needsFace, true)
     }
 
+    /// Against two of `tests/phone_server.py`.
+    @MainActor
+    func testChangingBetweenTwoMacs() async throws {
+        let links = ProcessInfo.processInfo.environment
+        guard let one = links["PAIRING_LINK_ONE"], let two = links["PAIRING_LINK_TWO"] else { throw XCTSkip("no two Macs to talk to") }
+        let store = MacStore(mac: nil)
+        defer { while !store.macs.isEmpty { store.forget() } }
+        store.confirm = { _ in true }
+        func wait(_ what: String, _ done: () -> Bool) async throws {
+            for _ in 0..<100 where !done() { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertTrue(done(), what)
+        }
+        try await store.pair(XCTUnwrap(PairingCode(one)))
+        try await wait("connected to the first") { store.status == .connected && !store.folders.isEmpty }
+        let first = try XCTUnwrap(store.mac), folder = store.folder
+        let sent = await store.send("Run the tests", to: nil)
+        let session = try XCTUnwrap(sent)
+        try await wait("asked") { !store.asks.isEmpty }
+        store.model = "one/only"
+
+        try await store.pair(XCTUnwrap(PairingCode(two)))
+        let second = try XCTUnwrap(store.mac)
+        XCTAssertNotEqual(first.id, second.id)
+        XCTAssertEqual(store.model, "")
+        XCTAssertTrue(store.jobs.isEmpty && store.asks.isEmpty && store.runs.isEmpty)
+        try await wait("connected to the second") { store.status == .connected && !store.folders.isEmpty }
+        XCTAssertNotEqual(store.folder, folder)
+        XCTAssertTrue(store.asks.isEmpty && store.runs.isEmpty)
+        // The watch still shows the first one's job: nothing of it is sent here.
+        let relay = WatchRelay(store: Store(folder: .temporaryDirectory.appending(path: UUID().uuidString)), mac: store)
+        let page = await relay.answer(WatchRequest(place: .job(session), act: .send("Go on")))
+        XCTAssertNotNil(page.problem)
+        XCTAssertTrue(store.runs.isEmpty)
+
+        // Both are kept, and the one in use.
+        XCTAssertEqual(PairedMac.load(), [second, first])
+        store.change(to: first.id)
+        store.rename(to: "First")
+        try await wait("the first still asks") { store.status == .connected && !store.asks.isEmpty }
+        XCTAssertEqual(store.folder, folder)
+        await store.answer(store.asks[0], true)
+        try await wait("done") { store.runs.last?.ended == "run_completed" }
+
+        XCTAssertEqual(store.macs.map(\.title), ["First", second.name])
+
+        store.forget()
+        XCTAssertEqual(store.macs, [second])
+        try await wait("back to the second") { store.status == .connected }
+        XCTAssertEqual(PairedMac.load(), [second])
+    }
+
     /// Against `tests/phone_server.py`: pair, ask, lose the connection, come back, approve.
     @MainActor
     func testAWholeJob() async throws {
@@ -152,7 +218,7 @@ final class MacTests: XCTestCase {
         XCTAssertEqual(spoken.reduce("") { if case .text(let t) = $1 { $0 + t } else { $0 } }, "All green.")
         XCTAssertNil(store.problem)
 
-        let again = MacStore(mac: PairedMac.load())
+        let again = MacStore(macs: PairedMac.load())
         again.connect()
         try await wait("the key was kept") { again.status == .connected }
         again.disconnect()
