@@ -62,6 +62,10 @@ The My Mac tab asks for Face ID, Touch ID or the passcode each time it is opened
 voice or the speech server's (*Voice*, at the end of the first screen). The sound goes through the iPhone to the speech server of voice mode, so it takes Chinese, English and both
 in one sentence. *Type* is the watch's own keyboard and dictation.
 
+**More than one Mac**: in the My Mac tab, *Options → Pair another Mac*, then choose between them in the same menu.
+*Rename this Mac* there changes its name on that device only. One is
+connected at a time: jobs on the others go on, but what they ask is seen only once you change to them. The watch follows the iPhone's choice.
+
 ## Building
 
 Needs Xcode with its watchOS part (`xcodebuild -downloadPlatform watchOS`) and `xcodegen` (`brew install xcodegen`):
@@ -92,6 +96,8 @@ The My Mac tab is tested against a stand-in for the Mac. `python -m tests.phone_
 a pairing link for `TEST_RUNNER_PAIRING_LINK`; with `real` after it, it uses your models, and the
 link goes in `TEST_RUNNER_REAL_PAIRING_LINK` for the test that taps through the screens; with `job`, in
 `TEST_RUNNER_JOB_PAIRING_LINK` or `TEST_RUNNER_AUTO_PAIRING_LINK`.
+
+With two of them running, `TEST_RUNNER_PAIRING_LINK_ONE` and `TEST_RUNNER_PAIRING_LINK_TWO` test changing between Macs.
 
 Voice mode is tested with a recording in place of the microphone (16 kHz mono 16-bit PCM, with no header:
 "Tell me a long story about a fox", 14 seconds of silence, then "Wait, stop. What is the capital of

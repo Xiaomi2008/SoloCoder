@@ -5,12 +5,15 @@ import VisionKit
 /// The Mac's tab: what waits for an answer, what is going, and what was done.
 struct MacView: View {
     @EnvironmentObject var mac: MacStore
+    @EnvironmentObject var voice: VoiceMode
     @State private var path: [JobRoute] = []
     /// On an iPad: the job beside the list.
     @State private var shown: JobRoute?
     @State private var begun = 0
     @State private var scanning = false
     @State private var forgetting = false
+    @State private var renaming = false
+    @State private var newName = ""
 
     enum JobRoute: Hashable { case new(Int), session(String) }
 
@@ -33,6 +36,8 @@ struct MacView: View {
         .disabled(covered).opacity(covered ? 0 : 1).accessibilityHidden(covered)
         .overlay { if covered { LockedMac() } }
         .sheet(isPresented: $scanning) { PairView() }
+        // What was open is the other Mac's.
+        .onChange(of: mac.mac?.device) { path = []; shown = nil; voice.stop() }
         .alert("My Mac", isPresented: Binding(get: { !covered && mac.problem != nil }, set: { if !$0 { mac.problem = nil } })) {
             Button("OK") {}
         } message: { Text(mac.problem ?? "") }
@@ -51,11 +56,19 @@ struct MacView: View {
 
     private var home: some View {
         Group { if mac.status == .unpaired { unpaired } else { list } }
-            .navigationTitle(mac.mac?.name ?? "My Mac").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(mac.mac?.title ?? "My Mac").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if mac.status != .unpaired {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu("Options", systemImage: "ellipsis.circle") {
+                            if mac.macs.count > 1 {
+                                Picker("Mac", selection: Binding(get: { mac.mac?.id ?? "" }, set: { mac.change(to: $0) })) {
+                                    ForEach(mac.macs.sorted { ($0.title, $0.id) < ($1.title, $1.id) }) { Label(name($0), systemImage: "desktopcomputer").tag($0.id) }
+                                }
+                                .pickerStyle(.inline)
+                            }
+                            Button("Pair another Mac", systemImage: "plus") { scanning = true }
+                            Button("Rename this Mac", systemImage: "pencil") { newName = mac.mac?.title ?? ""; renaming = true }
                             AutoToggle()
                             Button("Forget this Mac", systemImage: "trash", role: .destructive) { forgetting = true }
                         }
@@ -66,9 +79,19 @@ struct MacView: View {
                     }
                 }
             }
+            .alert("Rename this Mac", isPresented: $renaming) {
+                TextField(mac.mac?.name ?? "Name", text: $newName)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") { mac.rename(to: newName) }
+            } message: { Text("Only on this \(Device.name). Leave it empty for the Mac's own name.") }
             .confirmationDialog("Forget this Mac?", isPresented: $forgetting, titleVisibility: .visible) {
-                Button("Forget", role: .destructive) { path = []; shown = nil; mac.forget() }
+                Button("Forget", role: .destructive) { mac.forget() }
             } message: { Text("To pair again you need a new code from the Mac. Also unpair this \(Device.name) there, in Settings.") }
+    }
+
+    /// Two may have the same name.
+    private func name(_ one: PairedMac) -> String {
+        mac.macs.contains { $0.title == one.title && $0.id != one.id } ? "\(one.title) (\(one.host))" : one.title
     }
 
     private var unpaired: some View {

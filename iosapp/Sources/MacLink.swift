@@ -3,13 +3,20 @@ import Foundation
 import Network
 import Security
 
-/// The Mac this phone is paired with. The key is made while pairing and stays in the Keychain.
-struct PairedMac: Codable, Equatable, Sendable {
+/// A Mac this phone is paired with. The key is made while pairing and stays in the Keychain.
+struct PairedMac: Codable, Equatable, Sendable, Identifiable {
     var host: String
     var port: UInt16
     var name: String
     var device: String
     var key: Data
+    /// What the person calls it, on this phone only.
+    var nickname: String?
+
+    var title: String { nickname ?? name }
+
+    /// The same when that Mac is paired again, unlike `device`.
+    var id: String { "\(host):\(port)" }
 
     private static var item: [CFString: Any] { [
         kSecClass: kSecClassGenericPassword,
@@ -20,19 +27,22 @@ struct PairedMac: Codable, Equatable, Sendable {
     /// The watch asks while the phone is locked in a pocket.
     private static var access: CFString { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
 
-    static func load() -> PairedMac? {
+    /// Every paired Mac, the one in use first.
+    static func load() -> [PairedMac] {
         var found: CFTypeRef?
         var query = item
         query[kSecReturnData] = true
-        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
+        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return [] }
         // Pairings made before the watch app could be read only while the phone was unlocked.
         SecItemUpdate(item as CFDictionary, [kSecAttrAccessible: access] as CFDictionary)
-        return try? JSONDecoder().decode(PairedMac.self, from: data)
+        if let macs = try? JSONDecoder().decode([PairedMac].self, from: data) { return macs }
+        // Kept by a version that knew only one Mac.
+        return (try? JSONDecoder().decode(PairedMac.self, from: data)).map { [$0] } ?? []
     }
 
-    static func save(_ mac: PairedMac?) {
+    static func save(_ macs: [PairedMac]) {
         SecItemDelete(item as CFDictionary)
-        guard let mac, let data = try? JSONEncoder().encode(mac) else { return }
+        guard !macs.isEmpty, let data = try? JSONEncoder().encode(macs) else { return }
         var new = item
         new[kSecValueData] = data
         new[kSecAttrAccessible] = access
